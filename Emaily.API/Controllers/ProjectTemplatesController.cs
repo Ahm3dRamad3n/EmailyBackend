@@ -30,7 +30,7 @@ namespace Emaily.API.Controllers
 
         [HttpPost]
         [RequestSizeLimit(3 * 1024 * 1024)] // 3 MB
-        [EnableRateLimiting("StrictUserCreationPolicy")]
+        [EnableRateLimiting("perUserWrite")]
         public async Task<IActionResult> AddTemplate(string projectId, [FromBody] CreateTemplateDto dto)
         {
             var result = await _templateService.CreateTemplateAsync(projectId, dto);

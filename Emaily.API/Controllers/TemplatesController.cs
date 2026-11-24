@@ -56,7 +56,7 @@ namespace Emaily.API.Controllers
         }
 
         [HttpPut("unlock")]
-        [EnableRateLimiting("StrictUserCreationPolicy")]
+        [EnableRateLimiting("perUserWrite")]
         public async Task<IActionResult> UnlockTemplate(string templateId)
         {
             var result = await _templateService.UnlockTemplateAsync(templateId);

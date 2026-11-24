@@ -21,11 +21,12 @@ using System.Threading.Tasks;
 
 namespace Emaily.BLL.Services
 {
-    public partial class IntegrationService(IUnitOfWork uow, IHttpClientFactory httpClientFactory, ILoggerService logger, IConfiguration configuration, IWebhookSenderService webhookSenderService
+    public partial class IntegrationService(IUnitOfWork uow, IHttpClientFactory httpClientFactory, ILoggerService logger, IUserLockService userLock, IConfiguration configuration, IWebhookSenderService webhookSenderService
         ) : IIntegrationService
     {
         private readonly IUnitOfWork _uow = uow;
         private readonly ILoggerService _logger = logger;
+        private readonly IUserLockService _userLock = userLock;
         private readonly IWebhookSenderService _webhookSenderService = webhookSenderService;
         private readonly IHttpClientFactory _httpClientFactory = httpClientFactory;
         private readonly string _jsonCredentials = configuration["GOOGLE_SHEETS_CREDENTIALS"] ??
@@ -87,24 +88,27 @@ namespace Emaily.BLL.Services
                 integrationType = Integration.IntegrationTypes.AiSummary;
             }
 
-            // منع تكرار نفس نوع التكامل لنفس المشروع
-            var existingIntegrations = await _uow.Integrations.FindAllAsync(i => i.ProjectId == projectId && !i.IsDeleted);
-            if (existingIntegrations.Any(i => i.IntegrationType == integrationType))
-               return Result<IntegrationDto>.Failure($"An integration of type {integrationType} already exists for this project.", StatusCodes.Status400BadRequest);
-
-            // 3. الحفظ في قاعدة البيانات
-            var integration = new Integration
+            Integration integration = null!;
+            var duplicate = await _userLock.ExecuteAsync(userId, async () =>
             {
-                Id = Guid.NewGuid(),
-                ProjectId = projectId,
-                IntegrationType = integrationType,
-                ConfigJson = configString,
-                IsActive = true,
-                IsDeleted = false
-            };
-
-            await _uow.Integrations.AddAsync(integration);
-            await _uow.CompleteAsync();
+                var exists = await _uow.Integrations.CountAsync(i => i.ProjectId == projectId
+                    && !i.IsDeleted && i.IntegrationType == integrationType) > 0;
+                if (exists) return true;
+                integration = new Integration
+                {
+                    Id = Guid.NewGuid(),
+                    ProjectId = projectId,
+                    IntegrationType = integrationType,
+                    ConfigJson = configString,
+                    IsActive = true,
+                    IsDeleted = false
+                };
+                await _uow.Integrations.AddAsync(integration);
+                await _uow.CompleteAsync();
+                return false;
+            });
+            if (duplicate)
+                return Result<IntegrationDto>.Failure($"An integration of type {integrationType} already exists for this project.", StatusCodes.Status400BadRequest);
 
             return Result<IntegrationDto>.Success(new IntegrationDto
             {

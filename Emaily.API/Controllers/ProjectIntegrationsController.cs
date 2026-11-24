@@ -29,7 +29,7 @@ namespace Emaily.API.Controllers
         }
 
         [HttpPost]
-        [EnableRateLimiting("StrictUserCreationPolicy")]
+        [EnableRateLimiting("perUserWrite")]
         public async Task<IActionResult> AddIntegration(string projectId, [FromBody] CreateIntegrationDto dto)
         {
             var result = await _integrationService.AddIntegrationAsync(User.GetUserId(), projectId, dto);

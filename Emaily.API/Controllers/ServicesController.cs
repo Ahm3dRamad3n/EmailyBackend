@@ -28,7 +28,7 @@ namespace Emaily.API.Controllers
         }
 
         [HttpPost]
-        [EnableRateLimiting("StrictUserCreationPolicy")]
+        [EnableRateLimiting("perUserWrite")]
         public async Task<IActionResult> AddService([FromBody] CreateServiceDto dto)
         {
             var result = await _serviceManager.AddServiceAsync(User.GetUserId(), dto);
@@ -64,7 +64,7 @@ namespace Emaily.API.Controllers
         }
 
         [HttpPut("{serviceId}/unlock")]
-        [EnableRateLimiting("StrictUserCreationPolicy")]
+        [EnableRateLimiting("perUserWrite")]
         [ServiceFilter(typeof(CheckServiceOwnershipFilter))]
         public async Task<IActionResult> UnlockService(string serviceId)
         {

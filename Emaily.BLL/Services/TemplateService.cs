@@ -6,16 +6,21 @@ using Emaily.BLL.Helpers.Services;
 using Emaily.BLL.Interfaces;
 using Emaily.DAL.Entities;
 using Emaily.DAL.Interfaces;
+using Google.Apis.Util;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
+using System.Numerics;
+using static Org.BouncyCastle.Crypto.Engines.SM2Engine;
 
 namespace Emaily.BLL.Services
 {
-    public class TemplateService(IUnitOfWork uow, IAttachmentManager attachmentManager) : ITemplateService
+    public class TemplateService(IUnitOfWork uow, IAttachmentManager attachmentManager, IUserLockService userLock) : ITemplateService
     {
         private readonly IUnitOfWork _uow = uow;
         private readonly IAttachmentManager _am = attachmentManager;
+        private readonly IUserLockService _userLock = userLock;
 
         public async Task<Result<IEnumerable<TemplateDto>>> GetProjectTemplatesAsync(string projectId)
         {
@@ -43,59 +48,67 @@ namespace Emaily.BLL.Services
 
         public async Task<Result<TemplateDetailsDto>> CreateTemplateAsync(string projectId, CreateTemplateDto dto)
         {
-            var project = await _uow.Projects.FindAsync(p => p.Id == projectId);
+            var project = await _uow.Projects.FindAsync(p => p.Id == projectId && !p.IsDeleted);
             if (project == null) return Result<TemplateDetailsDto>.Failure("Project not found or access denied.", StatusCodes.Status403Forbidden);
-
             if (project.IsLocked)
                 return Result<TemplateDetailsDto>.Failure("This project is locked due to plan limits. Please upgrade your plan to unlock it.", StatusCodes.Status403Forbidden);
-
-            var subscriptions = await _uow.Subscriptions.FindAllAsync(s => s.UserId == project.UserId && s.Status == Subscription.Statuses.Active && s.EndDate > DateTime.UtcNow);
-            var activeSubscription = subscriptions.OrderByDescending(s => s.CreatedAt).FirstOrDefault();
-            if (activeSubscription == null)
-                return Result<TemplateDetailsDto>.Failure("No active subscription found.", StatusCodes.Status403Forbidden);
-
-            var plan = await _uow.Plans.FindAsync(p => p.Id == activeSubscription.PlanId);
-            if (plan == null)
-                return Result<TemplateDetailsDto>.Failure("Plan not found.", StatusCodes.Status403Forbidden);
-
-            var currentTemplates = await _uow.Templates.FindAllAsync(t => t.ProjectId == projectId && !t.IsDeleted);
-            if (currentTemplates.Count() >= plan.MaxTemplates)
-                return Result<TemplateDetailsDto>.Failure($"You have reached the max templates limit ({plan.MaxTemplates}) for this project.", StatusCodes.Status403Forbidden);
-
-            dto.ServiceId = await _uow.Services.CountAsync(s => s.Id == dto.ServiceId && !s.IsDeleted) > 0 ? dto.ServiceId : null;
-
             if (!HtmlSecurityValidator.IsHtmlSafeIgnoreExpressions(dto.ContentHtml))
                 return Result<TemplateDetailsDto>.Failure("The HTML content contains unsafe elements or attributes.", StatusCodes.Status403Forbidden);
-
-            var template = new Template
+           
+            return await _userLock.ExecuteAsync(project.UserId, async () =>
             {
-                Id = "t_" + Guid.NewGuid().ToString("N"),
-                ProjectId = projectId,
-                ServiceId = dto.ServiceId,
-                Name = dto.Name,
-                Subject = dto.Subject,
-                ContentHtml = dto.ContentHtml,
-                DoSaveInHistory = dto.DoSaveInHistory,
-                EnableRecaptchaV2 = dto.EnableRecaptchaV2,
-                RecaptchaSecretKey = dto.EnableRecaptchaV2 == true ? dto.RecaptchaSecretKey : null,
-                EnableAppCheck = dto.EnableAppCheck,
-                Issuer = dto.EnableAppCheck == true ? dto.Issuer : null,
-                AppCheckSecret = dto.EnableAppCheck == true ? dto.AppCheckSecret : null,
-                ToEmail = dto.ToEmail,
-                ReplyTo = dto.ReplyTo,
-                Bcc = dto.Bcc,
-                Cc = dto.Cc,
-                EnableAutoReply = dto.EnableAutoReply,
-                AutoReplyTemplateId = dto.EnableAutoReply == true ? dto.AutoReplyTemplateId : null,
-                CreatedAt = DateTime.UtcNow,
-                IsActive = true,
-                IsDeleted = false
-            };
-
-            await _uow.Templates.AddAsync(template);
-            await _uow.CompleteAsync();
-
-            return Result<TemplateDetailsDto>.Success(MapToDetailsDto(template));
+                var subscriptions = await _uow.Subscriptions.FindAllAsync(s => s.UserId == project.UserId
+                    && s.Status == Subscription.Statuses.Active && s.EndDate > DateTime.UtcNow);
+                var activeSubscription = subscriptions.OrderByDescending(s => s.CreatedAt).FirstOrDefault();
+                if (activeSubscription == null)
+                    return Result<TemplateDetailsDto>.Failure("No active subscription found.", StatusCodes.Status403Forbidden);
+                var plan = await _uow.Plans.FindAsync(p => p.Id == activeSubscription.PlanId);
+                if (plan == null)
+                    return Result<TemplateDetailsDto>.Failure("Plan not found.", StatusCodes.Status403Forbidden);
+                var currentTemplates = await _uow.Templates.CountAsync(t => t.ProjectId == projectId && !t.IsDeleted);
+                if (currentTemplates >= plan.MaxTemplates)
+                    return Result<TemplateDetailsDto>.Failure($"You have reached the max templates limit ({plan.MaxTemplates}) for this project.", StatusCodes.Status403Forbidden);
+                // C3 FIX: the service must belong to the SAME user as the project, and not be deleted.
+                if (!string.IsNullOrEmpty(dto.ServiceId))
+                {
+                    var ok = await _uow.Services.CountAsync(s => s.Id == dto.ServiceId && s.UserId == project.UserId && !s.IsDeleted) > 0;
+                    if (!ok) return Result<TemplateDetailsDto>.Failure("Service not found or access denied.",StatusCodes.Status403Forbidden);
+                }
+                // The auto-reply template must be in the same project.
+                if (dto.EnableAutoReply == true && !string.IsNullOrEmpty(dto.AutoReplyTemplateId))
+                {
+                    var ok = await _uow.Templates.CountAsync(t => t.Id == dto.AutoReplyTemplateId && t.ProjectId == projectId && !t.IsDeleted) > 0;
+                    if (!ok) return Result<TemplateDetailsDto>.Failure("Auto-reply template must belong to the same project.", StatusCodes.Status400BadRequest);
+                }
+                var template = new Template
+                {
+                    Id = "t_" + Guid.NewGuid().ToString("N"),
+                    ProjectId = projectId,
+                    ServiceId = string.IsNullOrEmpty(dto.ServiceId) ? null : dto.ServiceId,
+                    Name = dto.Name,
+                    Subject = dto.Subject,
+                    ContentHtml = dto.ContentHtml,
+                    DoSaveInHistory = dto.DoSaveInHistory,
+                    EnableRecaptchaV2 = dto.EnableRecaptchaV2,
+                    RecaptchaSecretKey = dto.EnableRecaptchaV2 == true ? dto.RecaptchaSecretKey : null,
+                    EnableAppCheck = dto.EnableAppCheck,
+                    Issuer = dto.EnableAppCheck == true ? dto.Issuer : null,
+                    AppCheckSecret = dto.EnableAppCheck == true ? dto.AppCheckSecret : null,
+                    ToEmail = dto.ToEmail,
+                    ToName = dto.ToName,                      
+                    ReplyTo = dto.ReplyTo,
+                    Bcc = dto.Bcc,
+                    Cc = dto.Cc,
+                    EnableAutoReply = dto.EnableAutoReply,
+                    AutoReplyTemplateId = dto.EnableAutoReply == true ? dto.AutoReplyTemplateId : null,
+                    CreatedAt = DateTime.UtcNow,
+                    IsActive = true,
+                    IsDeleted = false
+                };
+                await _uow.Templates.AddAsync(template);
+                await _uow.CompleteAsync();
+                return Result<TemplateDetailsDto>.Success(MapToDetailsDto(template));
+            });
         }
 
         public async Task<Result<TemplateDetailsDto>> UpdateTemplateAsync(string templateId, UpdateTemplateDto dto)
@@ -155,8 +168,9 @@ namespace Emaily.BLL.Services
             var currentAttachments = await _uow.TemplateAttachments.FindAllAsync(a => a.TemplateId == templateId);
             if (currentAttachments.Count() >= plan.MaxAttachmentsPerTemplate)
                 return Result<TemplateAttachmentDto>.Failure($"You have reached the max attachments limit ({plan.MaxAttachmentsPerTemplate}) for this template.", StatusCodes.Status403Forbidden);
-           
-            string? url = _am.Add(file, AttachmentManager.AttachmentSource.Template);
+
+
+            string? url = _am.Add(file, AttachmentManager.AttachmentSource.Template);   // slow part, no lock
             if (url == null)
                 return Result<TemplateAttachmentDto>.Failure("Failed to upload the attachment. Please ensure the file is valid and try again.", StatusCodes.Status400BadRequest);
 
@@ -164,13 +178,25 @@ namespace Emaily.BLL.Services
             {
                 Id = Guid.NewGuid(),
                 TemplateId = templateId,
-                FileName = file.FileName,
+                FileName = Path.GetFileName(file.FileName),     // strip any path the client sent
                 FileUrl = url,
                 FileSizeInBytes = file.Length
             };
 
-            await _uow.TemplateAttachments.AddAsync(attachment);
-            await _uow.CompleteAsync();
+            var limitReached = await _userLock.ExecuteAsync(userId, async () =>
+            {
+                var count = await _uow.TemplateAttachments.CountAsync(a => a.TemplateId == templateId);   // authoritative count
+                if (count >= plan.MaxAttachmentsPerTemplate) return true;
+                await _uow.TemplateAttachments.AddAsync(attachment);
+                await _uow.CompleteAsync();
+                return false;
+            });
+
+            if (limitReached)
+            {
+                _am.Delete(url, AttachmentManager.AttachmentSource.Template);     // remove the orphan blob
+                return Result<TemplateAttachmentDto>.Failure($"You have reached the max attachments limit ({plan.MaxAttachmentsPerTemplate}) for this template.", StatusCodes.Status403Forbidden);
+            }
 
             return Result<TemplateAttachmentDto>.Success(
             new TemplateAttachmentDto
@@ -230,38 +256,32 @@ namespace Emaily.BLL.Services
 
         public async Task<Result<bool>> UnlockTemplateAsync(string templateId)
         {
-            var template = await _uow.Templates.FindAsync(t => t.Id == templateId);
+            var template = await _uow.Templates.FindAsync(t => t.Id == templateId && !t.IsDeleted);
             if (template == null)
                 return Result<bool>.Failure("Template not found.", StatusCodes.Status404NotFound);
-
             if (!template.IsLocked)
                 return Result<bool>.Success(true);
-
             var project = await _uow.Projects.FindAsync(p => p.Id == template.ProjectId && !p.IsDeleted && !p.IsLocked);
             if (project == null)
                 return Result<bool>.Failure("Access denied or project is locked.", StatusCodes.Status403Forbidden);
-
-            int count = await _uow.Templates.CountAsync(t => !t.IsLocked && !t.IsDeleted && t.Project.UserId == project.UserId);
-
-            var availableTemplatesList = await _uow.Subscriptions.SelectWhereAsync(
-                selector: s => s.Plan.MaxTemplates, 
-                criteria: s => s.UserId == project.UserId && s.Status == Subscription.Statuses.Active && s.EndDate > DateTime.UtcNow,
-                includes: q => q.Include(s => s.Plan)
-            );
-            int availableTemplates = availableTemplatesList.FirstOrDefault();
-
-            if (count >= availableTemplates)
+            return await _userLock.ExecuteAsync(project.UserId, async () =>
             {
-                return Result<bool>.Failure($"You have reached the maximum number of unlocked templates allowed for your current plan ({availableTemplates}). Please upgrade your plan to unlock more templates.", StatusCodes.Status403Forbidden);
-            }
-
-            template.IsLocked = false;
-            _uow.Templates.Update(template);
-            await _uow.CompleteAsync();
-
-            return Result<bool>.Success(true);
+                var max = (await _uow.Subscriptions.SelectWhereAsync(
+                    selector: s => s.Plan.MaxTemplates,
+                    criteria: s => s.UserId == project.UserId && s.Status == Subscription.Statuses.Active &&s.EndDate > DateTime.UtcNow,
+                    includes: q => q.Include(s => s.Plan))).FirstOrDefault();
+                var unlocked = await _uow.Templates.CountAsync(t => t.ProjectId == project.Id && !t.IsLocked &&!t.IsDeleted);
+                if (unlocked >= max)
+                    return Result<bool>.Failure($"You have reached the maximum number of unlocked templates allowed for your current plan({ max}). Please upgrade your plan to unlock more templates.", StatusCodes.Status403Forbidden);
+                var fresh = await _uow.Templates.FindAsync(t => t.Id == templateId);
+                if (fresh == null) return Result<bool>.Failure("Template not found.", StatusCodes.Status404NotFound);
+                fresh.IsLocked = false;
+                _uow.Templates.Update(fresh);
+                await _uow.CompleteAsync();
+                return Result<bool>.Success(true);
+            });
         }
-      
+
         private static TemplateDetailsDto MapToDetailsDto(Template t)
         {
             return new TemplateDetailsDto

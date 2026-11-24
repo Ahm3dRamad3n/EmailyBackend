@@ -45,6 +45,7 @@ namespace Emaily.BLL.Services
                 {
                     return Result<UserProfileDto>.Failure("Token is required to change the developer notification email.", StatusCodes.Status400BadRequest);
                 }
+
                 if (_tokenService.IsTokenRevoked(dto.Token, Helpers.Services.TokenService.TokenPurpose.EmailVerification))
                 {
                     return Result<UserProfileDto>.Failure("Invalid token or expired for changing the developer notification email.", StatusCodes.Status400BadRequest);

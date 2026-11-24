@@ -4,19 +4,24 @@ using Emaily.BLL.Helpers.Interfaces;
 using Emaily.BLL.Interfaces;
 using Emaily.DAL.Entities;
 using Emaily.DAL.Interfaces;
+using Google.Apis.Util;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 using System.Threading.Tasks;
+using static QuestPDF.Helpers.Colors;
 
 namespace Emaily.BLL.Services
 {
-    public class ServiceManager(IUnitOfWork uow, IEncryptionHelper encryptionHelper) : IServiceManager
+    public class ServiceManager(IUnitOfWork uow, IEncryptionHelper encryptionHelper, IUserLockService userLock) : IServiceManager
     {
         private readonly IUnitOfWork _uow = uow;
         private readonly IEncryptionHelper _encryptionHelper = encryptionHelper;
+        private readonly IUserLockService _userLock = userLock;
 
         public async Task<Result<IEnumerable<ServiceDto>>> GetAllServicesAsync(Guid userId)
         {
@@ -80,59 +85,64 @@ namespace Emaily.BLL.Services
 
         public async Task<Result<ServiceDto>> AddServiceAsync(Guid userId, CreateServiceDto dto)
         {
-            var subscriptions = await _uow.Subscriptions.FindAllAsync(s => s.UserId == userId && s.Status == Subscription.Statuses.Active && s.EndDate > DateTime.UtcNow);
-            var activeSubscription = subscriptions.OrderByDescending(s => s.CreatedAt).FirstOrDefault();
-            if (activeSubscription == null) return Result<ServiceDto>.Failure("No active subscription found. Please subscribe to a plan to add a service.", StatusCodes.Status403Forbidden);
-
-            var plan = await _uow.Plans.FindAsync(p => p.Id == activeSubscription.PlanId);
-            if (plan == null) return Result<ServiceDto>.Failure("Plan associated with the active subscription not found.", StatusCodes.Status404NotFound);
-
-            var currentServicesCount = await _uow.Services.CountAsync(ps => ps.UserId == userId && !ps.IsDeleted);
-            if (currentServicesCount >= plan.MaxServices)
-                return Result<ServiceDto>.Failure($"Service limit reached for your current plan ({plan.Name}). Please upgrade your plan to add more services.", StatusCodes.Status403Forbidden);
-
-            var service = new Service
+            Service service = null!;
+            var error = await _userLock.ExecuteAsync(userId, async () =>
             {
-                Id = "s_" + Guid.NewGuid().ToString("N"),
-                UserId = userId,
-                ProviderType = dto.ProviderType,
-                FromEmail = dto.FromEmail,
-                FromName = dto.FromName,
-                IsActive = true,
-                IsDeleted = false
-            };
-
-            if (dto.ProviderType == Service.ProviderTypes.AppPassword)
-            {
-                service.ServiceAppPassword = new ServiceAppPassword
+                var subscriptions = await _uow.Subscriptions.FindAllAsync(s => s.UserId == userId
+                    && s.Status == Subscription.Statuses.Active && s.EndDate > DateTime.UtcNow);
+                var activeSubscription = subscriptions.OrderByDescending(s => s.CreatedAt).FirstOrDefault();
+                if (activeSubscription == null)
+                    return Result<ServiceDto>.Failure("No active subscription found. Please subscribe to a plan to add a service.", StatusCodes.Status403Forbidden);
+                var plan = await _uow.Plans.FindAsync(p => p.Id == activeSubscription.PlanId);
+                if (plan == null)
+                    return Result<ServiceDto>.Failure("Plan associated with the active subscription not found.", StatusCodes.Status404NotFound);
+                var currentServicesCount = await _uow.Services.CountAsync(s => s.UserId == userId && !s.IsDeleted);
+                if (currentServicesCount >= plan.MaxServices)
+                    return Result<ServiceDto>.Failure($"Service limit reached for your current plan ({plan.Name}). Please upgrade your plan to add more services.", StatusCodes.Status403Forbidden);
+                service = new Service
                 {
-                    SmtpHost = dto.ServiceAppPassword!.SmtpHost,
-                    SmtpPort = dto.ServiceAppPassword.SmtpPort,
-                    Username = dto.ServiceAppPassword.Username,
-                    EncryptedPassword = _encryptionHelper.Encrypt(dto.ServiceAppPassword.Password)
+                    Id = "s_" + Guid.NewGuid().ToString("N"),
+                    UserId = userId,
+                    ProviderType = dto.ProviderType,
+                    FromEmail = dto.FromEmail,
+                    FromName = dto.FromName,
+                    IsActive = true,
+                    IsDeleted = false
                 };
-            }
-            else if (dto.ProviderType == Service.ProviderTypes.ApiKey)
-            {
-                service.ServiceApiKey = new ServiceApiKey
+                if (dto.ProviderType == Service.ProviderTypes.AppPassword)
                 {
-                    ProviderName = dto.ServiceApiKey!.ProviderName,
-                    SecretApiKey = _encryptionHelper.Encrypt(dto.ServiceApiKey.SecretApiKey)
-                };
-            }
-            else if (dto.ProviderType == Service.ProviderTypes.OAuth)
-            {
-                service.ServiceOauth = new ServiceOauth
+                    service.ServiceAppPassword = new ServiceAppPassword
+                    {
+                        SmtpHost = dto.ServiceAppPassword!.SmtpHost,
+                        SmtpPort = dto.ServiceAppPassword.SmtpPort,
+                        Username = dto.ServiceAppPassword.Username,
+                        EncryptedPassword = _encryptionHelper.Encrypt(dto.ServiceAppPassword.Password)
+                    };
+                }
+                else if (dto.ProviderType == Service.ProviderTypes.ApiKey)
                 {
-                    OauthProvider = dto.ServiceOauth!.OauthProvider,
-                    AccessToken = dto.ServiceOauth.AccessToken,
-                    RefreshToken = dto.ServiceOauth.RefreshToken,
-                    TokenExpiry = dto.ServiceOauth.TokenExpiry
-                };
-            }
+                    service.ServiceApiKey = new ServiceApiKey
+                    {
+                        ProviderName = dto.ServiceApiKey!.ProviderName,
+                        SecretApiKey = _encryptionHelper.Encrypt(dto.ServiceApiKey.SecretApiKey)
+                    };
+                }
+                else if (dto.ProviderType == Service.ProviderTypes.OAuth)
+                {
+                    service.ServiceOauth = new ServiceOauth
+                    {
+                        OauthProvider = dto.ServiceOauth!.OauthProvider,
+                        AccessToken = _encryptionHelper.Encrypt(dto.ServiceOauth.AccessToken),      // was plaintext
+                        RefreshToken = _encryptionHelper.Encrypt(dto.ServiceOauth.RefreshToken),    // was plaintext
+                        TokenExpiry = dto.ServiceOauth.TokenExpiry
+                    };
+                }
+                await _uow.Services.AddAsync(service);
+                await _uow.CompleteAsync();
+                return (Result<ServiceDto>?)null;      // null = success, continue below
+            });
 
-            await _uow.Services.AddAsync(service);
-            await _uow.CompleteAsync();
+            if (error != null) return error;
 
             return Result<ServiceDto>.Success(
             new ServiceDto
@@ -290,36 +300,31 @@ namespace Emaily.BLL.Services
             await _uow.CompleteAsync();
             return Result<bool>.Success(true);
         }
-      
+
         public async Task<Result<bool>> UnlockServiceAsync(string serviceId)
         {
-            var service = await _uow.Services.FindAsync(s => s.Id == serviceId);
-
+            var service = await _uow.Services.FindAsync(s => s.Id == serviceId && !s.IsDeleted);
             if (service == null)
                 return Result<bool>.Failure("Service not found or access denied.", StatusCodes.Status404NotFound);
-
             if (!service.IsLocked)
                 return Result<bool>.Success(true);
 
-            int count = await _uow.Services.CountAsync(s => s.UserId == service.UserId && !s.IsLocked && !s.IsDeleted);
-
-            var availableServicesList = await _uow.Subscriptions.SelectWhereAsync(
-                selector: sub => sub.Plan.MaxServices, 
-                criteria: sub => sub.UserId == service.UserId && sub.Status == Subscription.Statuses.Active && sub.EndDate > DateTime.UtcNow,
-                includes: q => q.Include(sub => sub.Plan)
-            );
-            int availableServices = availableServicesList.FirstOrDefault();
-
-            if (count >= availableServices)
+            return await _userLock.ExecuteAsync(service.UserId, async () =>
             {
-                return Result<bool>.Failure($"You have reached the maximum number of unlocked services allowed for your current plan ({availableServices}). Please upgrade your plan to unlock more services.", StatusCodes.Status403Forbidden);
-            }
-
-            service.IsLocked = false;
-            _uow.Services.Update(service);
-            await _uow.CompleteAsync();
-
-            return Result<bool>.Success(true);
+                var max = (await _uow.Subscriptions.SelectWhereAsync(
+                    selector: sub => sub.Plan.MaxServices,
+                    criteria: sub => sub.UserId == service.UserId && sub.Status == Subscription.Statuses.Active && sub.EndDate > DateTime.UtcNow,
+                    includes: q => q.Include(sub => sub.Plan))).FirstOrDefault();
+                var unlocked = await _uow.Services.CountAsync(s => s.UserId == service.UserId && !s.IsLocked &&!s.IsDeleted);
+                if (unlocked >= max)
+                    return Result<bool>.Failure($"You have reached the maximum number of unlocked services allowed for your current plan({max}).Please upgrade your plan to unlock more services.", StatusCodes.Status403Forbidden);
+                var fresh = await _uow.Services.FindAsync(s => s.Id == serviceId);
+                if (fresh == null) return Result<bool>.Failure("Service not found.", StatusCodes.Status404NotFound);
+                fresh.IsLocked = false;
+                _uow.Services.Update(fresh);
+                await _uow.CompleteAsync();
+                return Result<bool>.Success(true);
+            });
         }
     }
 }

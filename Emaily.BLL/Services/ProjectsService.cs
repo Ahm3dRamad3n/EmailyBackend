@@ -15,10 +15,11 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Emaily.BLL.Services
 {
-    public class ProjectsService(IUnitOfWork uow, IAttachmentManager am) : IProjectsService
+    public class ProjectsService(IUnitOfWork uow, IAttachmentManager am, IUserLockService userLock) : IProjectsService
     {
         private readonly IUnitOfWork _uow = uow;
         private readonly IAttachmentManager _am = am;
+        private readonly IUserLockService _userLock = userLock;
 
         public async Task<IEnumerable<ProjectDto>> GetAllProjectsAsync(Guid userId)
         {
@@ -34,42 +35,37 @@ namespace Emaily.BLL.Services
             }).OrderByDescending(p => p.CreatedAt);
         }
 
-        public async Task<Result<ProjectDetailsDto>> CreateAsync(Guid userId, CreateProjectDto dto)
-        {
-            // 1. التحقق من الحد الأقصى للمشاريع بناءً على اشتراك المستخدم الفعال
-            var subscriptions = await _uow.Subscriptions.FindAllAsync(s => s.UserId == userId && s.Status == Subscription.Statuses.Active && s.EndDate > DateTime.UtcNow);
-            var activeSubscription = subscriptions.OrderByDescending(s => s.CreatedAt).FirstOrDefault();
-
-            if (activeSubscription == null)
-                return Result<ProjectDetailsDto>.Failure("No active subscription found. Please subscribe to a plan to create a project.", StatusCodes.Status403Forbidden);
-
-            var plan = await _uow.Plans.FindAsync(p => p.Id == activeSubscription.PlanId);
-            if (plan == null)
-                return Result<ProjectDetailsDto>.Failure("Plan associated with the active subscription not found.", StatusCodes.Status404NotFound);
-
-            var currentProjects = await _uow.Projects.FindAllAsync(p => p.UserId == userId && !p.IsDeleted);
-
-            if (currentProjects.Count() >= plan.MaxProjects)
-                return Result<ProjectDetailsDto>.Failure($"You have reached the maximum number of projects allowed for your current plan ({plan.MaxProjects}). Please upgrade your plan to create more projects.", StatusCodes.Status403Forbidden);
-
-            var project = new Project
+         public Task<Result<ProjectDetailsDto>> CreateAsync(Guid userId, CreateProjectDto dto)
+            => _userLock.ExecuteAsync(userId, async () =>
             {
-                Id = "p_" + Guid.NewGuid().ToString("N"),
-                UserId = userId,
-                Name = dto.Name,
-                PublicApiKey = "pub_" + Guid.NewGuid().ToString("N"),
-                PrivateApiKey = "sec_" + Guid.NewGuid().ToString("N"),
-                RestrictedDomains = dto.RestrictedDomains,
-                CreatedAt = DateTime.UtcNow,
-                IsActive = true,
-                IsDeleted = false
-            };
-
-            await _uow.Projects.AddAsync(project);
-            await _uow.CompleteAsync();
-
-            return Result<ProjectDetailsDto>.Success(MapToDetailsDto(project));
-        }
+                var subscriptions = await _uow.Subscriptions.FindAllAsync(s => s.UserId == userId
+                    && s.Status == Subscription.Statuses.Active && s.EndDate > DateTime.UtcNow);
+                var activeSubscription = subscriptions.OrderByDescending(s => s.CreatedAt).FirstOrDefault();
+                if (activeSubscription == null)
+                    return Result<ProjectDetailsDto>.Failure("No active subscription found. Please subscribe to a plan to create a project.", StatusCodes.Status403Forbidden);
+                var plan = await _uow.Plans.FindAsync(p => p.Id == activeSubscription.PlanId);
+                if (plan == null)
+                    return Result<ProjectDetailsDto>.Failure("Plan associated with the active subscription not found.", StatusCodes.Status404NotFound);
+                // count in SQL, inside the lock
+                var currentCount = await _uow.Projects.CountAsync(p => p.UserId == userId && !p.IsDeleted);
+                if (currentCount >= plan.MaxProjects)
+                    return Result<ProjectDetailsDto>.Failure($"You have reached the maximum number of projects allowed for your current plan ({plan.MaxProjects}). Please upgrade your plan to create more projects.", StatusCodes.Status403Forbidden);
+                var project = new Project
+                {
+                    Id = "p_" + Guid.NewGuid().ToString("N"),
+                    UserId = userId,
+                    Name = dto.Name,
+                    PublicApiKey = "pub_" + Guid.NewGuid().ToString("N"),
+                    PrivateApiKey = "sec_" + Guid.NewGuid().ToString("N"),
+                    RestrictedDomains = dto.RestrictedDomains,
+                    CreatedAt = DateTime.UtcNow,
+                    IsActive = true,
+                    IsDeleted = false
+                };
+                await _uow.Projects.AddAsync(project);
+                await _uow.CompleteAsync();
+                return Result<ProjectDetailsDto>.Success(MapToDetailsDto(project));
+            });
 
         public async Task<bool> ToggleStatusAsync(string projectId, bool isActive)
         {
@@ -188,35 +184,30 @@ namespace Emaily.BLL.Services
 
         public async Task<Result<bool>> UnlockProjectAsync(string projectId)
         {
-            var project = await _uow.Projects.FindAsync(p => p.Id == projectId);
-
+            var project = await _uow.Projects.FindAsync(p => p.Id == projectId && !p.IsDeleted);
             if (project == null)
                 return Result<bool>.Failure("Project not found.", StatusCodes.Status404NotFound);
-
             if (!project.IsLocked)
                 return Result<bool>.Success(true);
-
-            int count = await _uow.Projects.CountAsync(p => p.UserId == project.UserId && !p.IsLocked && !p.IsDeleted);
-
-            var availableProjectsList = await _uow.Subscriptions.SelectWhereAsync(
-                selector: s => s.Plan.MaxProjects,
-                criteria: s => s.UserId == project.UserId && s.Status == Subscription.Statuses.Active && s.EndDate > DateTime.UtcNow,
-                includes: q => q.Include(s => s.Plan)
-            );
-            int availableProjects = availableProjectsList.FirstOrDefault();
-
-            if (count >= availableProjects)
+            return await _userLock.ExecuteAsync(project.UserId, async () =>
             {
-                return Result<bool>.Failure($"You have reached the maximum number of unlocked projects allowed for your current plan ({availableProjects}). Please upgrade your plan to unlock more projects.", StatusCodes.Status403Forbidden);
-            }
-
-            project.IsLocked = false;
-            _uow.Projects.Update(project);
-            await _uow.CompleteAsync();
-
-            return Result<bool>.Success(true);
+                var max = (await _uow.Subscriptions.SelectWhereAsync(
+                    selector: s => s.Plan.MaxProjects,
+                    criteria: s => s.UserId == project.UserId && s.Status == Subscription.Statuses.Active && s.EndDate > DateTime.UtcNow,
+                    includes: q => q.Include(s => s.Plan))).FirstOrDefault();
+                var unlocked = await _uow.Projects.CountAsync(p => p.UserId == project.UserId && !p.IsLocked && !p.IsDeleted);
+                if (unlocked >= max)
+                    return Result<bool>.Failure($"You have reached the maximum number of unlocked projects allowed for your current plan ({max}). Please upgrade your plan to unlock more projects.", StatusCodes.Status403Forbidden);
+                // re-read inside the lock so we never act on stale state
+                var fresh = await _uow.Projects.FindAsync(p => p.Id == projectId);
+                if (fresh == null) return Result<bool>.Failure("Project not found.", StatusCodes.Status404NotFound);
+                fresh.IsLocked = false;
+                _uow.Projects.Update(fresh);
+                await _uow.CompleteAsync();
+                return Result<bool>.Success(true);
+            });
         }
-       
+
         private static ProjectDetailsDto MapToDetailsDto(Project project)
         {
             return new ProjectDetailsDto

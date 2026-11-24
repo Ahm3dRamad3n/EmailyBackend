@@ -122,23 +122,17 @@ builder.Services.AddRateLimiter(options =>
                 QueueLimit = 2 // السماح بوضع طلبين في الطابور لو تعدى الحد لحظياً
             });
     });
-    options.AddPolicy("StrictUserCreationPolicy", httpContext =>
+    options.AddPolicy("perUserWrite", httpContext =>
     {
-        if (httpContext.User.Identity?.IsAuthenticated == true)
+        var userId = httpContext.User.FindFirstValue(ClaimTypes.NameIdentifier)
+                     ?? httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetSlidingWindowLimiter(userId, _ => new SlidingWindowRateLimiterOptions
         {
-            var userId = httpContext.User.GetUserIdString();
-            return RateLimitPartition.GetFixedWindowLimiter(userId, _ =>
-            new FixedWindowRateLimiterOptions
-            {
-                PermitLimit = 1, // السماح بطلب واحد فقط
-                Window = TimeSpan.FromSeconds(2), // كل ثانيتين (يمنع السكريبتات المزدوجة)
-                QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
-                QueueLimit = 0
-            });
-        }
-
-        // إذا كان المستخدم غير مسجل (زائر مجهول)، نلغي الليميت تماماً
-        return RateLimitPartition.GetNoLimiter("anonymous");
+            PermitLimit = 20,
+            Window = TimeSpan.FromMinutes(1),
+            SegmentsPerWindow = 6,
+            QueueLimit = 0
+        });
     });
 });
 

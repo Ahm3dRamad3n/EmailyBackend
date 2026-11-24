@@ -50,6 +50,7 @@ namespace Emaily.BLL
             services.AddScoped<IBanManagerService, BanManagerService>();
 
             services.AddScoped<IUnitOfWork, UnitOfWork>();
+            services.AddScoped<IUserLockService, UserLockService>();
 
             services.AddScoped<IEncryptionHelper, EncryptionHelper>();
             services.AddScoped<IAttachmentManager, AttachmentManager>();

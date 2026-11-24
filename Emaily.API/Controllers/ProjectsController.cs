@@ -27,7 +27,7 @@ namespace Emaily.API.Controllers
         }
 
         [HttpPost]
-        [EnableRateLimiting("StrictUserCreationPolicy")]
+        [EnableRateLimiting("perUserWrite")]
         public async Task<IActionResult> Create([FromBody] CreateProjectDto dto)
         {
             if (!ModelState.IsValid) return BadRequest(ModelState);
@@ -92,7 +92,7 @@ namespace Emaily.API.Controllers
         }
 
         [HttpPut("{projectId}/unlock")]
-        [EnableRateLimiting("StrictUserCreationPolicy")]
+        [EnableRateLimiting("perUserWrite")]
         [ServiceFilter(typeof(CheckProjectOwnershipFilter))]
         public async Task<IActionResult> UnlockProject(string projectId)
         {

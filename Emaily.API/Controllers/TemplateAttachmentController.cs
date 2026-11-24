@@ -22,7 +22,7 @@ namespace Emaily.API.Controllers
         private readonly ITemplateService _templateService = templateService;
 
         [HttpPost("upload/{templateId}")]
-        [EnableRateLimiting("StrictUserCreationPolicy")]
+        [EnableRateLimiting("perUserWrite")]
         [RequestSizeLimit(5 * 1024 * 1024)] // 5 MB
         [ServiceFilter(typeof(CheckTemplateOwnershipFilter))]
         public async Task<IActionResult> UploadAttachment(string templateId, IFormFile file)
