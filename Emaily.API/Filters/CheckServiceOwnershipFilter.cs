@@ -21,6 +21,7 @@ namespace Emaily.API.Filters
 
                 if (!authResult.Succeeded)
                 {
+                    context.HttpContext.Items["OwnershipViolation"] = true;
                     context.Result = new ObjectResult(new
                     {
                         success = false,

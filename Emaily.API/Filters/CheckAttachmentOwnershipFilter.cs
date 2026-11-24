@@ -18,6 +18,7 @@ namespace Emaily.API.Filters
                 var authResult = await _authService.AuthorizeAsync(context.HttpContext.User, attachmentId, "IsAttachmentOwner");
                 if (!authResult.Succeeded)
                 {
+                    context.HttpContext.Items["OwnershipViolation"] = true;
                     context.Result = new ObjectResult(new
                     {
                         success = false,

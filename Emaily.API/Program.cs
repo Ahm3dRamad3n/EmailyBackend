@@ -4,7 +4,7 @@ using Emaily.API.Filters;
 using Emaily.API.Middlewares;
 using Emaily.BLL;
 using Emaily.BLL.Helpers.Interfaces;
-using Emaily.DAL.Entities;
+using Microsoft.AspNetCore.HttpOverrides;
 using Hangfire;
 using Hangfire.Dashboard.BasicAuthorization;
 using Microsoft.AspNetCore.Authentication.Google;
@@ -65,49 +65,37 @@ builder.Services.AddCors(options =>
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+
     options.OnRejected = async (context, token) =>
     {
-        var httpContext = context.HttpContext;
-        var banManager = httpContext.RequestServices.GetRequiredService<IBanManagerService>();
-        var identifier = httpContext.GetUserIdentifier();
-        var userAgent = httpContext.GetUserAgent();
-        var endpoint = httpContext.GetEndpointPath();
-
-        int weight = BanViolationWeights.SubmitSpam;
-        string reason = "Rate Limit Exceeded";
-
-        if (endpoint.Contains("/login", StringComparison.OrdinalIgnoreCase))
-        {
-            weight = BanViolationWeights.LoginBruteForce;
-            reason = "Login Rate Limit Exceeded (Possible Brute Force)";
-        }
-
-        await banManager.RecordViolationAsync(identifier, reason, weight, userAgent, endpoint);
-
-        httpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
-        httpContext.Response.ContentType = "application/json";
-        await httpContext.Response.WriteAsync("{\"error\": \"Too many requests. Please try again later.\"}", token);
+        context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        context.HttpContext.Response.ContentType = "application/json";
+        if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
+            context.HttpContext.Response.Headers.RetryAfter = ((int)retryAfter.TotalSeconds).ToString();
+        await context.HttpContext.Response.WriteAsync("{\"error\": \"Too many requests. Please try again later.\"}", token);
     };
 
+    static string ClientIp(HttpContext c) => c.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+
     options.AddPolicy("forOAuth", httpContext =>
-        RateLimitPartition.GetFixedWindowLimiter(
-            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-            factory: partition => new FixedWindowRateLimiterOptions
-            {
-                PermitLimit = 3, // 3 طلبات فقط لمنع التخمة أو الهجمات على الـ OAuth endpoints
-                Window = TimeSpan.FromMinutes(1), 
-                QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
-                QueueLimit = 0 // لا تضعهم في طابور، ارفض فوراً
-            }));
+        RateLimitPartition.GetSlidingWindowLimiter(ClientIp(httpContext), _ => new SlidingWindowRateLimiterOptions
+        {
+            PermitLimit = 20,
+            Window = TimeSpan.FromMinutes(1),
+            SegmentsPerWindow = 4,
+            QueueLimit = 0
+        }));
     options.AddPolicy("forSubmit", httpContext =>
-        RateLimitPartition.GetFixedWindowLimiter(
-            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-            factory: partition => new FixedWindowRateLimiterOptions
-            {
-                PermitLimit = 10,
-                Window = TimeSpan.FromMinutes(1),
-                QueueLimit = 0
-            }));
+    {
+        var key = httpContext.Request.RouteValues["PublicApiKey"]?.ToString() ?? "no-key";
+        return RateLimitPartition.GetSlidingWindowLimiter($"{key}|{ClientIp(httpContext)}", _ => new SlidingWindowRateLimiterOptions
+        {
+            PermitLimit = 20,
+            Window = TimeSpan.FromMinutes(1),
+            SegmentsPerWindow = 4,
+            QueueLimit = 0
+        });
+    });
     options.AddPolicy("perUser", httpContext =>
     {
         var userId = httpContext.User.FindFirstValue(ClaimTypes.NameIdentifier);
@@ -276,8 +264,19 @@ builder.WebHost.ConfigureKestrel(options =>
     options.Limits.MaxRequestBodySize = 2 * 1024 * 1024;
 });
 
+builder.Services.Configure<ForwardedHeadersOptions>(o =>
+{
+    o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    // Azure App Service proxies are not on a fixed list. Clear the defaults so the header is accepted.
+    // Safe here because the app is only reachable through Azure's front end.
+    o.KnownNetworks.Clear();
+    o.KnownProxies.Clear();
+    o.ForwardLimit = 1;
+});
+
 var app = builder.Build();
 
+app.UseForwardedHeaders();
 app.UseExceptionHandler();
 
 string? hangfireLogin = builder.Configuration["HANGFIRE_LOGIN"];

@@ -22,24 +22,23 @@ namespace Emaily.API.Middlewares
         {
             await _next(context);
 
-            if (context.Response.StatusCode == StatusCodes.Status403Forbidden)
+            if (context.Response.StatusCode == StatusCodes.Status403Forbidden
+                && context.Items.ContainsKey("OwnershipViolation")
+                && !context.Items.ContainsKey("ViolationRecorded"))
             {
-                // 3. نتأكد إننا مسجلناش المخالفة دي قبل كده في نفس الريكويست عشان ميتعملش حظر مرتين
-                if (!context.Items.ContainsKey("ViolationRecorded"))
-                {
-                    var identifier = context.GetUserIdentifier();
-                    var userAgent = context.GetUserAgent();
-                    var endpoint = context.GetEndpointPath();
+                var identifier = context.GetUserIdentifier();
+                var userAgent = context.GetUserAgent();
+                var endpoint = context.GetEndpointPath();
 
-                    int weight = (int)BanViolationWeights.UnauthorizedAccess;
-                    string reason = "Unauthorized Access Attempt (403 Forbidden)";
+                int weight = (int)BanViolationWeights.UnauthorizedAccess;
+                string reason = "Unauthorized Access Attempt (403 Forbidden)";
 
-                    // تسجيل الحظر
-                    await banManager.RecordViolationAsync(identifier, reason, weight, userAgent, endpoint);
+                // تسجيل الحظر
+                await banManager.RecordViolationAsync(identifier, reason, weight, userAgent, endpoint);
 
-                    // نضع علامة أننا سجلنا المخالفة
-                    context.Items["ViolationRecorded"] = true;
-                }
+                // نضع علامة أننا سجلنا المخالفة
+                context.Items["ViolationRecorded"] = true;
+
             }
         }
     }

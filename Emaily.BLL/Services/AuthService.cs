@@ -20,11 +20,12 @@ using static Emaily.BLL.Helpers.Services.TokenService;
 
 namespace Emaily.BLL.Services
 {
-    public class AuthService(IUnitOfWork uow, ITokenService tokenService, IConfiguration configration, ILoggerService logger, IEmailSenderService emailSenderService) : IAuthService
+    public class AuthService(IUnitOfWork uow, IMemoryCache cache, ITokenService tokenService, IConfiguration configration, ILoggerService logger, IEmailSenderService emailSenderService) : IAuthService
     {
         private readonly IUnitOfWork _uow = uow;
-        private readonly ITokenService _tokenService = tokenService;
+        private readonly IMemoryCache _cache = cache;
         private readonly ILoggerService _logger = logger;
+        private readonly ITokenService _tokenService = tokenService;
         private readonly IEmailSenderService _emailSenderService = emailSenderService;
         private readonly string _frontendUrl = configration["ClientUrl"] ?? throw new ArgumentNullException("ClientUrl is not configured in appsettings.");
 
@@ -119,14 +120,23 @@ namespace Emaily.BLL.Services
 
         public async Task<Result<AuthResponseDto>> LoginAsync(LoginDto dto)
         {
-            var user = await _uow.Users.FindAsync(u => u.Email == dto.Email && !u.IsDeleted);
-
-            if (user == null || !user.IsActive)
-                return Result<AuthResponseDto>.Failure("Invalid credentials or account is inactive.", StatusCodes.Status401Unauthorized);
-
-            if (!BCrypt.Net.BCrypt.Verify(dto.Password, user.PasswordHash))
-                return Result<AuthResponseDto>.Failure("Invalid credentials.", StatusCodes.Status401Unauthorized);
-
+            var email = (dto.Email ?? "").Trim().ToLowerInvariant();
+            // per-account lockout: 5 failures => 10 minutes (uses the same IMemoryCache the app already has)
+            var failKey = $"loginfail:{email}";
+            if (_cache.TryGetValue(failKey, out int fails) && fails >= 5)
+                return Result<AuthResponseDto>.Failure("Too many failed attempts. Try again in a few minutes.", StatusCodes.Status429TooManyRequests);
+          
+            var user = await _uow.Users.FindAsync(u => u.Email == email && !u.IsDeleted);
+            // always run BCrypt, even when the user does not exist (stops timing based user enumeration)
+            const string dummyHash = "$2a$11$4Ggc9GuEAEthYO57fDInmOpfXeXK0fjVtzoJrmaK4.HcIIMQpYkwO";
+            var hashToCheck = user?.PasswordHash ?? dummyHash;
+            var passwordOk = BCrypt.Net.BCrypt.Verify(dto.Password, hashToCheck);
+            if (user == null || !user.IsActive || !passwordOk)
+            {
+                _cache.Set(failKey, fails + 1, TimeSpan.FromMinutes(10));
+                return Result<AuthResponseDto>.Failure("Invalid credentials.", StatusCodes.Status401Unauthorized);   // one message for all cases
+            }
+            _cache.Remove(failKey);
             return Result<AuthResponseDto>.Success(await GenerateAndSaveTokensAsync(user));
         }
 
