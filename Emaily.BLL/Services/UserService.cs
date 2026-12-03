@@ -113,9 +113,9 @@ namespace Emaily.BLL.Services
                 OverageEmails = u.OverageEmails
             }, criteria: u => u.Id == userId && !u.IsDeleted);
 
-            if (quota == null) return Result<UserQuotaDto>.Failure("User not found.", StatusCodes.Status404NotFound);
-
-            return Result<UserQuotaDto>.Success(quota.First());
+            var first = quota.FirstOrDefault();
+            if (first == null) return Result<UserQuotaDto>.Failure("User not found.", StatusCodes.Status404NotFound);
+            return Result<UserQuotaDto>.Success(first);
         }
 
         public async Task<bool> DeleteAccountAsync(Guid userId, string accessToken)

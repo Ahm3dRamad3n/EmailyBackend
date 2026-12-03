@@ -9,6 +9,7 @@ namespace Emaily.BLL.Helpers.Interfaces
     public interface IEncryptionHelper
     {
         string Encrypt(string plainText);
-        string Decrypt(string cipherText);
+        string DecryptOrPlain(string value);
+        string? Decrypt(string cipherText);
     }
 }

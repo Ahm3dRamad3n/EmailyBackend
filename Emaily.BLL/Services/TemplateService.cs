@@ -111,7 +111,7 @@ namespace Emaily.BLL.Services
             });
         }
 
-        public async Task<Result<TemplateDetailsDto>> UpdateTemplateAsync(string templateId, UpdateTemplateDto dto)
+        public async Task<Result<TemplateDetailsDto>> UpdateTemplateAsync(Guid projectOwner, string templateId, UpdateTemplateDto dto)
         {
             var template = await _uow.Templates.FindAsync(t => t.Id == templateId && !t.IsDeleted);
             if (template == null) return Result<TemplateDetailsDto>.Failure("Template not found.", StatusCodes.Status404NotFound);
@@ -119,7 +119,22 @@ namespace Emaily.BLL.Services
             if (template.IsLocked)
                 return Result<TemplateDetailsDto>.Failure("This template is locked due to plan limits. Please upgrade your plan to unlock it.", StatusCodes.Status403Forbidden);
 
-            dto.ServiceId = await _uow.Services.CountAsync(s => s.Id == dto.ServiceId && !s.IsDeleted) > 0 ? dto.ServiceId : null;
+            if (!string.IsNullOrEmpty(dto.ServiceId))
+            {
+                var ok = await _uow.Services.CountAsync(s => s.Id == dto.ServiceId && s.UserId == projectOwner && !s.IsDeleted) > 0;
+                if (!ok) return Result<TemplateDetailsDto>.Failure("Service not found or access denied.", StatusCodes.Status403Forbidden);
+            }
+            else
+            {
+                dto.ServiceId = null; // Clear the service ID if it's empty or null
+            }
+
+            if (dto.EnableAutoReply == true && !string.IsNullOrEmpty(dto.AutoReplyTemplateId))
+            {
+                var ok = await _uow.Templates.CountAsync(t => t.Id == dto.AutoReplyTemplateId && t.ProjectId == template.ProjectId
+                                                              && t.Id != template.Id && !t.IsDeleted) > 0;
+                if (!ok) return Result<TemplateDetailsDto>.Failure("Auto-reply template must be another template of the same project.", StatusCodes.Status400BadRequest);
+            }
 
             if (!HtmlSecurityValidator.IsHtmlSafeIgnoreExpressions(dto.ContentHtml))
                 return Result<TemplateDetailsDto>.Failure("The HTML content contains unsafe elements or attributes.", StatusCodes.Status403Forbidden);

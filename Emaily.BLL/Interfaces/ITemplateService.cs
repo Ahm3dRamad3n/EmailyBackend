@@ -12,7 +12,7 @@ namespace Emaily.BLL.Interfaces
         Task<Result<IEnumerable<TemplateDto>>> GetProjectTemplatesAsync(string projectId);
         Task<Result<TemplateDetailsDto>> GetTemplateDetailsAsync(string templateId);
         Task<Result<TemplateDetailsDto>> CreateTemplateAsync(string projectId, CreateTemplateDto dto);
-        Task<Result<TemplateDetailsDto>> UpdateTemplateAsync(string templateId, UpdateTemplateDto dto);
+        Task<Result<TemplateDetailsDto>> UpdateTemplateAsync(Guid projectOwner, string templateId, UpdateTemplateDto dto);
         Task<Result<TemplateAttachmentDto>> AddAttachmentAsync(Guid userId, string templateId, IFormFile file);
         Task<bool> DeleteAttachmentAsync(string attachmentId);
         Task<bool> DeleteTemplateAsync(string templateId);

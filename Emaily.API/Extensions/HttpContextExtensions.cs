@@ -28,7 +28,7 @@ namespace Emaily.API.Extensions
             return "unknown";
         }
 
-        public static string GetOrigin(this HttpContext context)
+        public static string? GetOrigin(this HttpContext context)
         {
             if (context.Request.Headers.TryGetValue("Origin", out var origin))
             {
@@ -38,7 +38,7 @@ namespace Emaily.API.Extensions
             {
                 return referer.ToString();
             }
-            return "unknown";
+            return null;
         }
 
         public static string GetClientIpAddress(this HttpContext context)

@@ -99,11 +99,6 @@ namespace Emaily.BLL.Services
                 return Result<bool>.Failure("Only one of Complaint or Suggestion can be provided.", StatusCodes.Status400BadRequest);
             }
 
-            if (string.IsNullOrEmpty(originDomain))
-            {
-                return Result<bool>.Failure("Origin domain is required for support requests.", StatusCodes.Status403Forbidden);
-            }
-
             string subject = string.Empty;
             string body = string.Empty;
             FileDto? file = await _am.ConvertToFileDtoAsync(dto.Complaint?.Attachment);
@@ -126,7 +121,7 @@ namespace Emaily.BLL.Services
             return Result<bool>.Success(true);
         }
       
-        public async Task<Result<bool>> SubmitAsync(string publicApiKey, SubmitDto dto, string originDomain)
+        public async Task<Result<bool>> SubmitAsync(string publicApiKey, SubmitDto dto, string? originDomain)
         {
             var project = await _uow.Projects.FindAsync(p => p.PublicApiKey == publicApiKey && p.IsActive && !p.IsDeleted);
             if (project == null)

@@ -42,7 +42,8 @@ namespace Emaily.BLL.Services
                 ServiceApiKey = s.ServiceApiKey != null ? new ServiceApiKeyDto
                 {
                     ProviderName = s.ServiceApiKey.ProviderName,
-                    SecretApiKey = _encryptionHelper.Decrypt(s.ServiceApiKey.SecretApiKey)
+                    SecretApiKey = null,
+                    HasKey = !string.IsNullOrEmpty(s.ServiceApiKey.SecretApiKey)
                 } : null,
 
                 ServiceOauth = s.ServiceOauth != null ? new ServiceOauthDto
@@ -57,7 +58,8 @@ namespace Emaily.BLL.Services
                     SmtpHost = s.ServiceAppPassword.SmtpHost,
                     SmtpPort = s.ServiceAppPassword.SmtpPort,
                     Username = s.ServiceAppPassword.Username,
-                    Password = _encryptionHelper.Decrypt(s.ServiceAppPassword.EncryptedPassword)
+                    Password = null,
+                    HasPassword = !string.IsNullOrEmpty(s.ServiceAppPassword.EncryptedPassword)
                 } : null,
 
                 IsActive = s.IsActive,
@@ -176,7 +178,7 @@ namespace Emaily.BLL.Services
             });
         }
 
-        public async Task<Result<ServiceDto>> UpdateServiceAsync(string serviceId, UpdateServiceDto dto)
+        public async Task<Result<ServiceDto>> UpdateServiceAsync(string serviceId, UpdateServiceDto dto)    
         {
             var service = await _uow.Services.FindAsync(s => s.Id == serviceId,
                 includes: s => s.Include(s => s.ServiceApiKey)
@@ -203,8 +205,10 @@ namespace Emaily.BLL.Services
             }
             else if (service.ProviderType == Service.ProviderTypes.OAuth && service.ServiceOauth != null)
             {
-                service.ServiceOauth.AccessToken = string.IsNullOrEmpty(dto.ServiceOauth?.AccessToken) ? service.ServiceOauth.AccessToken : dto.ServiceOauth.AccessToken;
-                service.ServiceOauth.RefreshToken = string.IsNullOrEmpty(dto.ServiceOauth?.RefreshToken) ? service.ServiceOauth.RefreshToken : dto.ServiceOauth.RefreshToken;
+                if (!string.IsNullOrEmpty(dto.ServiceOauth?.AccessToken))
+                    service.ServiceOauth.AccessToken = _encryptionHelper.Encrypt(dto.ServiceOauth.AccessToken);
+                if (!string.IsNullOrEmpty(dto.ServiceOauth?.RefreshToken))
+                    service.ServiceOauth.RefreshToken = _encryptionHelper.Encrypt(dto.ServiceOauth.RefreshToken);
                 service.ServiceOauth.TokenExpiry = dto.ServiceOauth?.TokenExpiry ?? service.ServiceOauth.TokenExpiry;
             }
 

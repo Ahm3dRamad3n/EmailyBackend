@@ -17,7 +17,8 @@
     public partial class ServiceApiKeyDto
     {
         public string ProviderName { get; set; } = null!; // e.g., "SendGrid", "Resend"
-        public string SecretApiKey { get; set; } = null!;
+        public string? SecretApiKey { get; set; }
+        public bool HasKey { get; set; }
     }
 
     public partial class ServiceOauthDto
@@ -42,6 +43,8 @@
 
         public string Username { get; set; } = null!;
 
-        public string Password { get; set; } = null!;
+        public string? Password { get; set; }
+
+        public bool HasPassword { get; set; }
     }
 }

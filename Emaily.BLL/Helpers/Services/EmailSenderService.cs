@@ -132,10 +132,15 @@ namespace Emaily.BLL.Helpers.Services
             if (serviceProvider == null)
             {
                 var serviceProviderId = _uow.ProjectServices.SelectWhereAsync(selector: sp => sp.ServiceId, criteria: sp => sp.ProjectId == dto.ProjectId && !sp.Service.IsDeleted);
-                serviceProvider = await _uow.Services.FindAsync(sp => sp.Id == serviceProviderId.Result.First(),
+                var firstService = serviceProviderId.Result.FirstOrDefault();
+                if (firstService != null)
+                {
+                    serviceProvider = await _uow.Services.FindAsync(sp => sp.Id == firstService,
                     includes: sp => sp.Include(s => s.ServiceAppPassword)
                                       .Include(s => s.ServiceApiKey)
                                       .Include(s => s.ServiceOauth));
+                }
+               
                 if (serviceProvider == null)
                 {
                     return new SendEmailResponseDto {
@@ -378,7 +383,7 @@ namespace Emaily.BLL.Helpers.Services
                 await _uow.CompleteAsync();
             }
 
-            string accessToken = serviceProvider.ServiceOauth.AccessToken;
+            string accessToken = _encryptionHelper.DecryptOrPlain(serviceProvider.ServiceOauth.AccessToken);
             string providerName = serviceProvider.ServiceOauth.OauthProvider;
             string fromEmail = serviceProvider.FromEmail.ToLower();
 
@@ -495,7 +500,7 @@ namespace Emaily.BLL.Helpers.Services
             [
                 new KeyValuePair<string, string>("client_id", clientId),
                 new KeyValuePair<string, string>("client_secret", clientSecret),
-                new KeyValuePair<string, string>("refresh_token", oauthData.RefreshToken),
+                new KeyValuePair<string, string>("refresh_token", _encryptionHelper.DecryptOrPlain(oauthData.RefreshToken)),
                 new KeyValuePair<string, string>("grant_type", "refresh_token")
             ]);
 
@@ -515,7 +520,12 @@ namespace Emaily.BLL.Helpers.Services
 
             if (doc.RootElement.TryGetProperty("access_token", out var accessTokenElement))
             {
-                oauthData.AccessToken = accessTokenElement.GetString()!;
+                oauthData.AccessToken = _encryptionHelper.Encrypt(accessTokenElement.GetString()!);
+
+                if (doc.RootElement.TryGetProperty("refresh_token", out var newRefresh) && !string.IsNullOrEmpty(newRefresh.GetString()))
+                {
+                    oauthData.RefreshToken = _encryptionHelper.Encrypt(newRefresh.GetString()!);
+                }
 
                 if (doc.RootElement.TryGetProperty("expires_in", out var expiresInElement))
                 {
@@ -525,7 +535,7 @@ namespace Emaily.BLL.Helpers.Services
                 return new SendEmailResponseDto { Success = true };
             }
 
-            return new SendEmailResponseDto { Success = false, ErrorMessage = "Result did not contain access_token." };
+            return new SendEmailResponseDto { Success = false, ErrorMessage = $"Refresh Token Failed ({(int)response.StatusCode})" };
         }
     }
 }

@@ -46,10 +46,15 @@ namespace Emaily.BLL.Helpers.Services
             return Convert.ToBase64String(encryptedData);
         }
 
+        public string DecryptOrPlain(string value)
+        {
+            return Decrypt(value) ?? value;
+        }
+
         /// <summary>
         /// فك التشفير مع التحقق من سلامة البيانات (Integrity Check)
         /// </summary>
-        public string Decrypt(string cipherText)
+        public string? Decrypt(string cipherText)
         {
             if (string.IsNullOrEmpty(cipherText)) return string.Empty;
 
@@ -60,7 +65,7 @@ namespace Emaily.BLL.Helpers.Services
             int cipherSize = encryptedData.Length - nonceSize - tagSize;
 
             if (cipherSize < 0)
-                throw new CryptographicException("Invalid encrypted data format.");
+                return null;
 
             byte[] nonce = new byte[nonceSize];
             byte[] tag = new byte[tagSize];

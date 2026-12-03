@@ -7,7 +7,7 @@ namespace Emaily.BLL.Interfaces
 {
     public interface ISubmissionService
     {
-        Task<Result<bool>> SubmitAsync(string publicApiKey, SubmitDto dto, string originDomain);
+        Task<Result<bool>> SubmitAsync(string publicApiKey, SubmitDto dto, string? originDomain);
         Task<Result<bool>> SubmitSupportAsync(SupportDto dto, string originDomain);
         Task<Result<PagedResultDto<SubmissionHistoryDto>>> GetProjectSubmissionsAsync(string projectId, int page);
         Task<Result<SubmissionDetailsDto>> GetSubmissionDetailsAsync(string submissionId);

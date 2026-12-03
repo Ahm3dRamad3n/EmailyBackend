@@ -16,7 +16,8 @@ namespace Emaily.API.Authorization
         {
             // Ownership check
             Guid userId = context.User.GetUserId();
-            Guid submissionId = Guid.Parse(Id);
+
+            if (!Guid.TryParse(Id, out var submissionId)) { context.Fail(); return; }
 
             if (await unitOfWork.SubmissionRepository.IsOwnerAsync(userId, submissionId))
             {

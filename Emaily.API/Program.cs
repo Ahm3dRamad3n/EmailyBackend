@@ -287,6 +287,8 @@ if (string.IsNullOrEmpty(hangfireLogin) || string.IsNullOrEmpty(hangfirePassword
     throw new Exception("Hangfire login credentials are missing in configuration.");
 }
 
+GlobalJobFilters.Filters.Add(new AutomaticRetryAttribute { Attempts = 0 });
+
 app.UseHangfireDashboard("/hangfire", new DashboardOptions
 {
     // إعداد فلتر الحماية

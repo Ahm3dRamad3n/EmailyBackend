@@ -128,7 +128,7 @@ namespace Emaily.BLL.Helpers.Services
             }
             catch (Exception)
             {
-                _logger.LogDebug(new DTOs.Log(Guid.Empty, $"Invalid or expired password reset token: {token}"));
+                _logger.LogDebug(new DTOs.Log(Guid.Empty, $"Invalid or expired password reset token."));
                 return null;
             }
         }

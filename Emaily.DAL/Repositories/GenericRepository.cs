@@ -21,6 +21,8 @@ namespace Emaily.DAL.Repositories
             Expression<Func<T, bool>> criteria, int pageNumber, int pageSize,
             Expression<Func<T, object>> orderBy, bool isDescending)
         {
+            pageNumber = Math.Max(1, pageNumber);
+
             var query = _dbSet.AsNoTracking().Where(criteria);
             var totalCount = await query.CountAsync();
 

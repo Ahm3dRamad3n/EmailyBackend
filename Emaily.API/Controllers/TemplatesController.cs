@@ -34,7 +34,7 @@ namespace Emaily.API.Controllers
         [RequestSizeLimit(3 * 1024 * 1024)] // 3 MB
         public async Task<IActionResult> UpdateTemplate(string templateId, [FromBody] UpdateTemplateDto dto)
         {
-            var result = await _templateService.UpdateTemplateAsync(templateId, dto);
+            var result = await _templateService.UpdateTemplateAsync(User.GetUserId(), templateId, dto);
             if (!result.IsSuccess) return StatusCode(result.ErrorCode, new { success = false, message = result.ErrorMessage });
             return Ok(result.Data);
         }

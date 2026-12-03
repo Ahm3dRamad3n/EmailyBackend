@@ -389,27 +389,29 @@ namespace Emaily.BLL.Services
             var now = DateTime.UtcNow;
             var fourteenDaysAgo = now.Date.AddDays(-13); // لضمان جلب 14 يوم بالضبط
 
-            var users = await _uow.Users.FindAllAsync(u => !u.IsDeleted);
-            var projects = await _uow.Projects.FindAllAsync(p => !p.IsDeleted);
-            var allSubmissions = await _uow.Submissions.GetAllAsync();
-
-            var totalUsers = users.Count();
-            var activeUsers = users.Count(u => u.IsActive);
+            // 1. عدّ المستخدمين والمشاريع في SQL مباشرة عبر CountAsync
+            var totalUsers = await _uow.Users.CountAsync(u => !u.IsDeleted);
+            var activeUsers = await _uow.Users.CountAsync(u => !u.IsDeleted && u.IsActive);
             var suspendedUsers = totalUsers - activeUsers;
-            var totalProjects = projects.Count();
+            var totalProjects = await _uow.Projects.CountAsync(p => !p.IsDeleted);
 
-            var totalSent = allSubmissions.Count(s => s.Status == Submission.Statuses.Sent || s.Status == Submission.Statuses.Resent);
-            var totalFailed = allSubmissions.Count(s => s.Status == Submission.Statuses.Failed);
-            var totalPending = allSubmissions.Count(s => s.Status == Submission.Statuses.Pending);
+            // 2. عدّ الإرسالات الإجمالية في SQL مباشرة بدون سحب أي صفوف
+            var totalSent = await _uow.Submissions.CountAsync(s => s.Status == Submission.Statuses.Sent || s.Status == Submission.Statuses.Resent);
+            var totalFailed = await _uow.Submissions.CountAsync(s => s.Status == Submission.Statuses.Failed);
+            var totalPending = await _uow.Submissions.CountAsync(s => s.Status == Submission.Statuses.Pending);
 
             var totalEmails = totalSent + totalFailed;
             var successRate = totalEmails > 0
                 ? Math.Round(((double)totalSent / totalEmails) * 100, 1)
                 : 0;
 
-            //  حجم الإرسال اليومي خلال آخر 14 يومًا
-            var recentSubmissions = allSubmissions
-                .Where(s => s.ReceivedAt >= fourteenDaysAgo)
+            // 3. حجم الإرسال اليومي خلال آخر 14 يومًا (جلب Status و ReceivedAt فقط لآخر 14 يوم)
+            var recentRaw = await _uow.Submissions.SelectWhereAsync(
+                s => new { s.Status, s.ReceivedAt },
+                s => s.ReceivedAt >= fourteenDaysAgo
+            );
+
+            var recentSubmissions = recentRaw
                 .GroupBy(s => s.ReceivedAt.Date)
                 .Select(g => new
                 {
@@ -435,7 +437,7 @@ namespace Emaily.BLL.Services
                 });
             }
 
-            // 5. صحة النظام
+            // 4. صحة النظام
             var systemHealth = new SystemHealthDto
             {
                 Status = totalPending > 500 ? "Degraded" : "Operational",
@@ -443,24 +445,26 @@ namespace Emaily.BLL.Services
                 AvgDeliveryTimeMs = 240 // رقم تجريبي لحين حسابها برمجياً
             };
 
-            // 6. الإيرادات والخطط (بيانات حقيقية عبر جدول الاشتراكات)
-            var plans = await _uow.Plans.GetAllAsync();
-            var activeSubscriptions = await _uow.Subscriptions.FindAllAsync(s => s.Status == Subscription.Statuses.Active);
+            // 5. الإيرادات والخطط (جلب الأعمدة المطلوبة فقط)
+            var plans = await _uow.Plans.SelectAsync(p => new { p.Id, p.Name, p.MonthlyPrice });
+            var activeSubscriptionPlanIds = await _uow.Subscriptions.SelectWhereAsync(
+                s => s.PlanId,
+                s => s.Status == Subscription.Statuses.Active
+            );
 
             var revenueByPlan = plans.Select(plan =>
             {
-                // نحسب عدد الاشتراكات النشطة المربوطة بهذه الخطة
-                var subscriberCount = activeSubscriptions.Count(s => s.PlanId == plan.Id);
+                var subscriberCount = activeSubscriptionPlanIds.Count(planId => planId == plan.Id);
 
                 return new RevenueByPlanDto
                 {
                     PlanName = plan.Name,
                     SubscriberCount = subscriberCount,
-                    MRR = subscriberCount * plan.MonthlyPrice // تأكد من اسم عمود السعر في جدول الخطط لديك
+                    MRR = subscriberCount * plan.MonthlyPrice
                 };
             }).OrderByDescending(p => p.MRR).ToList();
 
-            // 7. إرجاع النتيجة النهائية
+            // 6. إرجاع النتيجة النهائية
             return new AdminAnalyticsDto
             {
                 TotalUsers = totalUsers,

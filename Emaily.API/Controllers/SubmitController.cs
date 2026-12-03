@@ -34,6 +34,10 @@ namespace Emaily.API.Controllers
         public async Task<IActionResult> Support([FromForm] SupportDto dto)
         {
             var origin = HttpContext.GetOrigin();
+            if (string.IsNullOrEmpty(origin))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "Origin header is missing." });
+            }
             var response = await _submissionService.SubmitSupportAsync(dto, origin);
             if (!response.IsSuccess) return StatusCode(response.ErrorCode, new { success = false, message = response.ErrorMessage });
             return Ok(new { message = "Your support request has been successfully submitted.", status = "Success" });
