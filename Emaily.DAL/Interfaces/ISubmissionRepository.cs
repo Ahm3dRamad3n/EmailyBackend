@@ -9,5 +9,7 @@ namespace Emaily.DAL.Interfaces
     public interface ISubmissionRepository
     {
         Task<bool> IsOwnerAsync(Guid userId, Guid submissionId);
+
+        Task<Dictionary<string, int>> GetSubmissionCountsByTemplateAsync(Guid userId);
     }
 }

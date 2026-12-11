@@ -20,17 +20,14 @@ namespace Emaily.BLL.Helpers.Services
                 // 1 & 2. معالجة المشاريع والقوالب (Top-Down Approach)
                 // ========================================================
 
-                var projects = await _uow.Projects.FindAllAsync(
-                    p => p.UserId == userId,
-                    includes: q => q.Include(p => p.Templates)
-                                    .ThenInclude(t => t.Submissions),
-                    disableTracking: false
-                );
 
-                // الترتيب حسب إجمالي الاستخدام للمشروع
-                var orderedProjects = projects
-                    .OrderByDescending(p => p.Templates.Sum(t => t.Submissions?.Count ?? 0))
-                    .ToList();
+
+            var projects = await _uow.Projects.FindAllAsync(p => p.UserId == userId && !p.IsDeleted,
+                includes: q => q.Include(p => p.Templates.Where(t => !t.IsDeleted)), disableTracking: false);
+
+            var counts = await _uow.SubmissionRepository.GetSubmissionCountsByTemplateAsync(userId);
+            int Cnt(Template t) => counts.TryGetValue(t.Id, out var c) ? c : 0;
+                var orderedProjects = projects.OrderByDescending(p => p.Templates.Sum(Cnt)).ToList();
 
                 for (int pIndex = 0; pIndex < orderedProjects.Count; pIndex++)
                 {
@@ -42,7 +39,7 @@ namespace Emaily.BLL.Helpers.Services
 
                         // ترتيب القوالب داخل المشروع الناجي
                         var orderedTemplates = project.Templates
-                            .OrderByDescending(t => t.Submissions?.Count ?? 0)
+                            .OrderByDescending(Cnt)
                             .ToList();
 
                         for (int tIndex = 0; tIndex < orderedTemplates.Count; tIndex++)

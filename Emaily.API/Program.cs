@@ -3,14 +3,15 @@ using Emaily.API.Extensions;
 using Emaily.API.Filters;
 using Emaily.API.Middlewares;
 using Emaily.BLL;
+using Emaily.BLL.Helpers;
 using Emaily.BLL.Helpers.Interfaces;
-using Microsoft.AspNetCore.HttpOverrides;
 using Hangfire;
 using Hangfire.Dashboard.BasicAuthorization;
 using Microsoft.AspNetCore.Authentication.Google;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authentication.MicrosoftAccount;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.IdentityModel.Tokens;
@@ -310,6 +311,9 @@ app.UseHangfireDashboard("/hangfire", new DashboardOptions
         })
     ]
 });
+
+RecurringJob.AddOrUpdate<SubscriptionMonitorHelper>("subscription-monitor", x => x.ExecuteAsync(), "0 6 * * *");
+
 
 if (app.Environment.IsDevelopment())
 {

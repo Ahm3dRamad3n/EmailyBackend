@@ -18,5 +18,14 @@ namespace Emaily.DAL.Repositories
             return await _context.Submissions
                 .AnyAsync(s => s.Id == submissionId && s.Project.UserId == userId);
         }
+
+        public async Task<Dictionary<string, int>> GetSubmissionCountsByTemplateAsync(Guid userId)
+        {
+            return await _context.Submissions
+                .Where(s => s.Template != null && s.Template.Project.UserId == userId)
+                .GroupBy(s => s.TemplateId)
+                .Select(g => new { TemplateId = g.Key, Count = g.Count() })
+                .ToDictionaryAsync(x => x.TemplateId, x => x.Count);
+        }
     }
 }

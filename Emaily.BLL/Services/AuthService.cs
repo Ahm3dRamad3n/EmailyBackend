@@ -10,9 +10,12 @@ using Emaily.DAL.Interfaces;
 using MailKit.Net.Smtp;
 using MailKit.Security;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
 using MimeKit;
+using Org.BouncyCastle.Utilities.Collections;
 using System;
 using System.IdentityModel.Tokens.Jwt;
 using System.Threading.Tasks;
@@ -58,8 +61,6 @@ namespace Emaily.BLL.Services
             if (string.IsNullOrEmpty(emailFromToken))
                 return Result<AuthResponseDto>.Failure("Invalid or expired verification token.", StatusCodes.Status400BadRequest);
 
-            _tokenService.RevokeToken(dto.Token, TokenPurpose.EmailVerification); // إلغاء صلاحية التوكن بعد استخدامه
-
             var existingUser = await _uow.Users.FindAsync(u => u.Email == emailFromToken && !u.IsDeleted);
             if (existingUser != null)
                 return Result<AuthResponseDto>.Failure("Email is already registered.", StatusCodes.Status409Conflict);
@@ -79,16 +80,17 @@ namespace Emaily.BLL.Services
                 IsDeleted = false
             };
 
-            // 1. إضافة المستخدم للسياق (لم يتم الحفظ في الداتا بيز بعد)
+            await _uow.Users.AddAsync(newUser);
             try
             {
-                await _uow.Users.AddAsync(newUser);
+                await _uow.CompleteAsync();
             }
-            catch (Exception ex)
+            catch (DbUpdateException ex) when (ex.InnerException is Microsoft.Data.SqlClient.SqlException s && (s.Number == 2601 || s.Number == 2627))
             {
-                _logger.LogCritical(new Log(Guid.Empty, $"Failed to add new user {newUser.Email}. Error: {ex.Message}"));
-                return Result<AuthResponseDto>.Failure("Your email has just been registered by another user. Please try logging in.", StatusCodes.Status409Conflict);
+                return Result<AuthResponseDto>.Failure("This email is already registered.", StatusCodes.Status409Conflict);
             }
+
+            _tokenService.RevokeToken(dto.Token, TokenPurpose.EmailVerification); // إلغاء صلاحية التوكن بعد استخدامه
 
             // 2. البحث عن الخطة المجانية (نفترض أن الخطة المجانية سعرها 0)
             var freePlan = await _uow.Plans.FindAsync(p => p.MonthlyPrice == 0 && p.IsActive);
@@ -144,16 +146,22 @@ namespace Emaily.BLL.Services
         {
             var savedToken = await _uow.RefreshTokens.FindAsync(t => t.Token == refreshToken);
 
-            if (savedToken == null || savedToken.IsRevoked || savedToken.IsUsed || savedToken.ExpiresAt <= DateTime.UtcNow)
+            if (savedToken == null || savedToken.IsRevoked || savedToken.ExpiresAt < DateTime.UtcNow)
                 return Result<AuthResponseDto>.Failure("Invalid or expired refresh token.", StatusCodes.Status401Unauthorized);
+
+            if (savedToken.IsUsed)
+            {
+                // already used before = possible theft. Kill the whole family.
+                await RevokeAllForUserAsync(savedToken.UserId);
+                return Result<AuthResponseDto>.Failure("Refresh token has already been used. All tokens for this user have been revoked.", StatusCodes.Status401Unauthorized);
+            }
+
+            var user = await _uow.Users.FindAsync(u => u.Id == savedToken.UserId);
+            if (user == null || !user.IsActive || user.IsDeleted)
+                return Result<AuthResponseDto>.Failure("User not found or inactive.", StatusCodes.Status401Unauthorized);
 
             savedToken.IsUsed = true;
             _uow.RefreshTokens.Update(savedToken);
-
-            var user = await _uow.Users.FindAsync(u => u.Id == savedToken.UserId);
-
-            if (user == null || !user.IsActive || user.IsDeleted)
-                return Result<AuthResponseDto>.Failure("User not found or inactive.", StatusCodes.Status401Unauthorized);
 
             return Result<AuthResponseDto>.Success(await GenerateAndSaveTokensAsync(user));
         }
@@ -173,7 +181,21 @@ namespace Emaily.BLL.Services
 
             return true;
         }
-    
+
+        private async Task<bool> RevokeAllForUserAsync(Guid userId)
+        {
+            var savedTokens = await _uow.RefreshTokens.FindAllAsync(t => t.UserId == userId && !t.IsRevoked);
+
+            foreach(var token in savedTokens)
+            {
+                token.IsRevoked = true;
+                _uow.RefreshTokens.Update(token);
+            }
+            await _uow.CompleteAsync();
+
+            return true;
+        }
+
         public async Task<bool> ForgotPasswordAsync(string email)
         {
             var user = await _uow.Users.FindAsync(u => u.Email == email && !u.IsDeleted);
@@ -191,11 +213,11 @@ namespace Emaily.BLL.Services
                 resetLink
             );
 
-            var response = await _emailSenderService.SendWithSystemAsync(user.FullName, user.DevNotificationEmail, "Security Alert: Password Reset Request", fullHtmlEmail, CancellationToken.None, null);
+            var response = await _emailSenderService.SendWithSystemAsync(user.FullName, user.Email, "Security Alert: Password Reset Request", fullHtmlEmail, CancellationToken.None, null);
 
             if (!response.Success)
             {
-                _logger.LogError(new Log(user.Id, $"Failed to send password reset email to {user.DevNotificationEmail}. Error: {response.ErrorMessage}"));
+                _logger.LogError(new Log(user.Id, $"Failed to send password reset email to {user.Email}. Error: {response.ErrorMessage}"));
                 return false;
             }
 
@@ -224,8 +246,8 @@ namespace Emaily.BLL.Services
             // 3. تشفير كلمة المرور الجديدة (استخدم دالة التشفير الخاصة بمشروعك)
             // مثال إذا كنت تستخدم BCrypt أو طريقتك الخاصة:
             user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(model.NewPassword);
+            await RevokeAllForUserAsync(user.Id);
 
-            // 4. تحديث البيانات وحفظها
             _uow.Users.Update(user);
             await _uow.CompleteAsync();
 

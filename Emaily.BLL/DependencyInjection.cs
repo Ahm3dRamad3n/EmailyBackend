@@ -44,7 +44,7 @@ namespace Emaily.BLL
             services.AddHostedService<LogDatabaseProcessor>();
             services.AddScoped<ILoggerService, LoggerService>();
 
-            services.AddHostedService<SubscriptionMonitorHelper>();
+            services.AddScoped<SubscriptionMonitorHelper>();
 
             services.AddHostedService<BanCacheWarmupHelper>();
             services.AddScoped<IBanManagerService, BanManagerService>();

@@ -1,20 +1,25 @@
 ﻿using Emaily.BLL.DTOs;
 using Emaily.BLL.DTOs.User;
+using Emaily.BLL.Helpers;
 using Emaily.BLL.Helpers.Interfaces;
+using Emaily.BLL.Helpers.Services;
 using Emaily.BLL.Interfaces;
 using Emaily.DAL.Interfaces;
 using Microsoft.AspNetCore.Http;
 using System;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 
 namespace Emaily.BLL.Services
 {
-    public class UserService(IUnitOfWork uow, ITokenService tokenService, IAuthService authService
+    public class UserService(IUnitOfWork uow, ITokenService tokenService, IAuthService authService, IEmailSenderService emailSenderService, ILoggerService logger
         ) : IUserService
     {
         private readonly IUnitOfWork _uow = uow;
         private readonly ITokenService _tokenService = tokenService;
         private readonly IAuthService _authService = authService;
+        private readonly IEmailSenderService _emailSenderService = emailSenderService;
+        private readonly ILoggerService _logger = logger;
 
         public async Task<Result<UserProfileDto>> GetProfileAsync(Guid userId)
         {
@@ -51,20 +56,36 @@ namespace Emaily.BLL.Services
                     return Result<UserProfileDto>.Failure("Invalid token or expired for changing the developer notification email.", StatusCodes.Status400BadRequest);
                 }
 
-                _tokenService.RevokeToken(dto.Token, Helpers.Services.TokenService.TokenPurpose.EmailVerification);
-                
                 string? tokenEmail = _tokenService.ValidateEmailVerificationToken(dto.Token);
-                if (tokenEmail == null || tokenEmail != dto.DevNotificationEmail)
+                if (tokenEmail == null || !string.Equals(tokenEmail, dto.DevNotificationEmail, StringComparison.OrdinalIgnoreCase))
                 {
                     return Result<UserProfileDto>.Failure("Invalid token or email mismatch for changing the developer notification email.", StatusCodes.Status400BadRequest);
                 }
+
+                _tokenService.RevokeToken(dto.Token, Helpers.Services.TokenService.TokenPurpose.EmailVerification);
             }
+
+            string oldName = user.FullName;
+            string oldEmail = user.DevNotificationEmail;
 
             user.FullName = dto.FullName;
             user.DevNotificationEmail = dto.DevNotificationEmail;
 
             _uow.Users.Update(user);
             await _uow.CompleteAsync();
+
+            if (oldEmail != user.DevNotificationEmail)
+            {
+                _logger.LogInfo(new Log(user.Id, $"Developer notification email changed from {oldEmail} to {user.DevNotificationEmail}."));
+
+                string message = EmailTemplateBuilder.NotificationEmailChanged(oldName, oldEmail, user.DevNotificationEmail);
+                var response = await _emailSenderService.SendWithSystemAsync(user.FullName, oldEmail, "Your notification email was changed", message, CancellationToken.None, null);
+
+                if (!response.Success)
+                {
+                    _logger.LogError(new Log(user.Id, $"Failed to send notification changed email to {user.Email}. Error: {response.ErrorMessage}"));
+                }
+            }
 
             return Result<UserProfileDto>.Success(
             new UserProfileDto
