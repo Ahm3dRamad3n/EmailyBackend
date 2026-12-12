@@ -34,6 +34,10 @@ appsettings.Local.json
 *.secret.json
 secrets.json
 
+**/Properties/PublishProfiles/
+**/Properties/ServiceDependencies/
+*.pubxml
+
 # ==========================================
 # 4. OS Generated Files
 # ==========================================
