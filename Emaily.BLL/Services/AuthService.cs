@@ -23,13 +23,16 @@ using static Emaily.BLL.Helpers.Services.TokenService;
 
 namespace Emaily.BLL.Services
 {
-    public class AuthService(IUnitOfWork uow, IMemoryCache cache, ITokenService tokenService, IConfiguration configration, ILoggerService logger, IEmailSenderService emailSenderService) : IAuthService
+    public class AuthService(IUnitOfWork uow, IMemoryCache cache, ITokenService tokenService, IConfiguration configration, ILoggerService logger, IEmailSenderService emailSenderService, IServiceManager serviceManager, IProjectsService projectsService
+        ) : IAuthService
     {
         private readonly IUnitOfWork _uow = uow;
         private readonly IMemoryCache _cache = cache;
         private readonly ILoggerService _logger = logger;
         private readonly ITokenService _tokenService = tokenService;
         private readonly IEmailSenderService _emailSenderService = emailSenderService;
+        private readonly IServiceManager _serviceManager = serviceManager;
+        private readonly IProjectsService _projectsService = projectsService;
         private readonly string _frontendUrl = configration["ClientUrl"] ?? throw new ArgumentNullException("ClientUrl is not configured in appsettings.");
 
         public async Task<bool> SendVerificationEmailAsync(string email, string target)
@@ -265,16 +268,21 @@ namespace Emaily.BLL.Services
             user.IsDeleted = true;
             user.IsActive = false;
             _uow.Users.Update(user);
+            await _uow.CompleteAsync();
 
-            var userTokens = await _uow.RefreshTokens.FindAllAsync(t => t.UserId == userId && !t.IsRevoked);
-            foreach (var token in userTokens)
+            var services = await _uow.Services.SelectWhereAsync(s => s.Id, s => s.UserId == userId);
+            foreach (var serviceId in services)
             {
-                token.IsRevoked = true;
-                _uow.RefreshTokens.Update(token);
+                await _serviceManager.DeleteServiceAsync(serviceId); 
             }
 
-            await _uow.CompleteAsync();
-            return true;
+            var projects = await _uow.Projects.SelectWhereAsync(p => p.Id, p => p.UserId == userId);
+            foreach (var projectId in projects)
+            {
+                 await _projectsService.DeleteAsync(projectId); 
+            }
+
+            return await RevokeAllForUserAsync(userId);
         }
 
         private async Task<AuthResponseDto> GenerateAndSaveTokensAsync(User user)

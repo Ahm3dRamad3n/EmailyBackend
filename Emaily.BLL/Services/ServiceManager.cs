@@ -251,11 +251,39 @@ namespace Emaily.BLL.Services
 
         public async Task<bool> DeleteServiceAsync(string serviceId)
         {
-            var service = await _uow.Services.FindAsync(s => s.Id == serviceId, includes: q => q.Include(s => s.ProjectServices));
+            var service = await _uow.Services.FindAsync(s => s.Id == serviceId, 
+                includes: q => q.Include(s => s.ProjectServices)
+                                .Include(s => s.ServiceApiKey)
+                                .Include(s => s.ServiceOauth)
+                                .Include(s => s.ServiceAppPassword)
+                );
             if (service == null) return false;
 
             service.IsDeleted = true;
             service.IsActive = false;
+
+            switch (service.ProviderType)
+            {
+                case Service.ProviderTypes.AppPassword:
+                    if (service.ServiceAppPassword != null)
+                    {
+                        service.ServiceAppPassword.EncryptedPassword = "!";
+                    }
+                    break;
+                case Service.ProviderTypes.ApiKey:
+                    if (service.ServiceApiKey != null)
+                    {
+                        service.ServiceApiKey.SecretApiKey = "!";
+                    }
+                    break;
+                case Service.ProviderTypes.OAuth:
+                    if (service.ServiceOauth != null)
+                    {
+                        service.ServiceOauth.AccessToken = "!";
+                        service.ServiceOauth.RefreshToken = "!";
+                    }
+                    break;
+            }
 
             foreach (var projectService in service.ProjectServices)
             {

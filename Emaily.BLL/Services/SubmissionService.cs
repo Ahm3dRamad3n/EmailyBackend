@@ -641,6 +641,8 @@ namespace Emaily.BLL.Services
             }
         }
 
+        private static readonly System.Text.RegularExpressions.Regex Placeholder =
+            new(@"\{\{\s*([A-Za-z0-9_\-\.]+)\s*\}\}", System.Text.RegularExpressions.RegexOptions.Compiled);
         private static Result<(string finalSubject, string finalHtmlBody, string? finalRecipientName, string finalRecipientEmail, string? finalReplyTo)>
             GetFinalEmailContent(string subject, string contentHtml, string? recipientName, string recipientEmail, string? replyTo, Dictionary<string, string> variables)
         {
@@ -662,6 +664,20 @@ namespace Emaily.BLL.Services
                     finalSubject = finalSubject.Replace(placeholder, variable.Value);
                     finalHtmlBody = finalHtmlBody.Replace(placeholder, variable.Value);
                 }
+            }
+
+            static string? Fill(string? template, Dictionary<string, string> vars, Func<string, string> encode)
+                => template == null ? null : Placeholder.Replace(template, m =>
+                    vars.TryGetValue(m.Groups[1].Value, out var v) ? encode(v ?? "") : m.Value);
+            static string Line(string s) => s.Replace("\r", " ").Replace("\n", " ").Trim();
+
+            if (variables != null && variables.Count > 0)
+            {
+                finalRecipientEmail = Fill(finalRecipientEmail, variables, Line)!;
+                finalRecipientName  = Fill(finalRecipientName,  variables, Line);
+                finalReplyTo        = Fill(finalReplyTo,        variables, Line);
+                finalSubject        = Fill(finalSubject,        variables, Line)!;
+                finalHtmlBody       = Fill(finalHtmlBody,       variables, System.Net.WebUtility.HtmlEncode)!;
             }
 
             var validEmailAttr = new ValidEmailAttribute(AllowNull: false);
@@ -836,6 +852,8 @@ namespace Emaily.BLL.Services
 
         private async Task ExecuteTelegramBotIntegrationAsync(Guid userId, Guid submissionId, Integration integration, SendEmailDto sendDto, SendEmailResponseDto responseDto)
         {
+            static string H(string? s) => System.Net.WebUtility.HtmlEncode(s ?? "");
+
             try
             {
                 string statusIcon = responseDto.Success ? "✅" : "❌";
@@ -844,14 +862,14 @@ namespace Emaily.BLL.Services
                 string messageText = $@"
 <b>🔔 تحديث إرسال بريد (Emaily)</b>
 <b>الحالة:</b> {statusIcon} {statusText}
-<b>المشروع:</b> <code>{sendDto.ProjectId}</code>
-<b>إلى:</b> {sendDto.ToEmail}
-<b>الموضوع:</b> {sendDto.Subject ?? "<i>بدون موضوع</i>"}
+<b>المشروع:</b> <code>{H(sendDto.ProjectId)}</code>
+<b>إﻟﻰ:</b> {H(sendDto.ToEmail)}
+<b>اﻟﻤﻮﺿﻮع:</b> {(sendDto.Subject == null ? "<i>ﺑﺪون ﻣﻮﺿﻮع</i>" : H(sendDto.Subject))}
 ";
 
                 if (!responseDto.Success && !string.IsNullOrEmpty(responseDto.ErrorMessage))
                 {
-                    messageText += $"\n<b>الخطأ:</b> <code>{responseDto.ErrorMessage}</code>";
+                    messageText += $"\n<b>الخطأ:</b> <code>{H(responseDto.ErrorMessage)}</code>";
                 }
 
                 var payload = new BotNotificationPayload
@@ -937,7 +955,7 @@ namespace Emaily.BLL.Services
 
                 // ثانياً: إرسال البيانات باستخدام الاسم الحقيقي
                 var appendRequest = service.Spreadsheets.Values.Append(valueRange, spreadsheetId, actualSheetName);
-                appendRequest.ValueInputOption = SpreadsheetsResource.ValuesResource.AppendRequest.ValueInputOptionEnum.USERENTERED;
+                appendRequest.ValueInputOption = SpreadsheetsResource.ValuesResource.AppendRequest.ValueInputOptionEnum.RAW;
 
                 var appendResponse = await appendRequest.ExecuteAsync();
 

@@ -1,11 +1,17 @@
 ﻿using Emaily.BLL.DTOs;
+using Emaily.BLL.Helpers;
+using Emaily.BLL.Helpers.Interfaces;
 using Emaily.DAL;
 using Emaily.DAL.Entities;
 using Emaily.DAL.Interfaces;
+using Google.Apis.Sheets.v4.Data;
 using MailKit.Net.Smtp;
 using MailKit.Security;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using MimeKit;
 using Org.BouncyCastle.Tls.Crypto.Impl.BC;
 using System;
@@ -15,17 +21,13 @@ using System.Net.Http.Json;
 using System.Reflection.Metadata.Ecma335;
 using System.Text.Json;
 using System.Threading.Tasks;
-using Microsoft.Extensions.Configuration;
-using Emaily.BLL.Helpers;
-using Emaily.BLL.Helpers.Interfaces;
-using Microsoft.AspNetCore.Http;
 
 namespace Emaily.BLL.Helpers.Services
 {
     public class EmailSenderService : IEmailSenderService
     {
         private readonly IUnitOfWork _uow;
-        private readonly HttpClient _httpClient; // لإرسال طلبات الـ APIs الخارجية
+        private readonly IHttpClientFactory _httpFactory;
         private readonly ILoggerService _logger;
         private readonly IEncryptionHelper _encryptionHelper;
         private readonly IAttachmentManager _attachmentManager;
@@ -52,10 +54,13 @@ namespace Emaily.BLL.Helpers.Services
         private readonly OAuthConfig _googleOAuthConfig;
         private readonly OAuthConfig _microsoftOAuthConfig;
 
-        public EmailSenderService(IUnitOfWork uow, HttpClient httpClient, ILoggerService logger, IConfiguration configuration, IEncryptionHelper encryptionHelper, IAttachmentManager attachmentManager)
+        static readonly int[] AllowedSmtpPorts = [25, 465, 587, 2525];
+
+
+        public EmailSenderService(IUnitOfWork uow, ILoggerService logger, IConfiguration configuration, IEncryptionHelper encryptionHelper, IAttachmentManager attachmentManager, IHttpClientFactory httpFactory)
         {
             _uow = uow;
-            _httpClient = httpClient;
+            _httpFactory = httpFactory;
             _logger = logger;
             _encryptionHelper = encryptionHelper;
             _attachmentManager = attachmentManager;
@@ -209,6 +214,12 @@ namespace Emaily.BLL.Helpers.Services
         // --- الطريقة الأولى: App Password / SMTP التقليدي ---
         private async Task<SendEmailResponseDto> SendViaSmtpAppPasswordAsync(Service serviceProvider, SendEmailDto dto)
         {
+            if (!AllowedSmtpPorts.Contains(serviceProvider.ServiceAppPassword!.SmtpPort)) 
+                return new SendEmailResponseDto
+                {
+                    Success = false,
+                    ErrorMessage = $"SMTP port is not allowed, allowed ports are: {string.Join(", ", AllowedSmtpPorts)}"
+                };
 
             var decryptedPassword = _encryptionHelper.Decrypt(serviceProvider.ServiceAppPassword!.EncryptedPassword);
             var emailMessage = await CreateMimeMessage(serviceProvider.FromName, serviceProvider.FromEmail, dto.ToName, dto.ToEmail, dto.Subject, dto.Body, dto);
@@ -258,7 +269,9 @@ namespace Emaily.BLL.Helpers.Services
         }
         private async Task<SendEmailResponseDto> SendWithResendAsync(Service serviceProvider, SendEmailDto dto, string apiKey)
         {
-            _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+            using var httpClient = _httpFactory.CreateClient();
+
+            httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
 
             // استخدام Dictionary لمرونة إضافة الحقول فقط إذا كانت موجودة (لتجنب إرسال Nulls)
             var payload = new Dictionary<string, object>
@@ -292,7 +305,7 @@ namespace Emaily.BLL.Helpers.Services
                 payload.Add("attachments", attachmentsList);
             }
 
-            var response = await _httpClient.PostAsJsonAsync("https://api.resend.com/emails", payload);
+            var response = await httpClient.PostAsJsonAsync("https://api.resend.com/emails", payload);
 
             if (!response.IsSuccessStatusCode)
             {
@@ -304,7 +317,9 @@ namespace Emaily.BLL.Helpers.Services
         }
         private async Task<SendEmailResponseDto> SendWithSendGridAsync(Service serviceProvider, SendEmailDto dto, string apiKey)
         {
-            _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+            using var httpClient = _httpFactory.CreateClient();
+
+            httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
 
             // 1. تجهيز الـ Personalization (المرسل إليهم والنسخ المخفية والكربونية)
             var personalization = new Dictionary<string, object>
@@ -353,7 +368,7 @@ namespace Emaily.BLL.Helpers.Services
                 payload.Add("attachments", attachmentsList);
             }
 
-            var response = await _httpClient.PostAsJsonAsync("https://api.sendgrid.com/v3/mail/send", payload);
+            var response = await httpClient.PostAsJsonAsync("https://api.sendgrid.com/v3/mail/send", payload);
 
             if (!response.IsSuccessStatusCode)
             {
@@ -425,14 +440,14 @@ namespace Emaily.BLL.Helpers.Services
                     // مايكروسوفت تطلب Base64 عادي (لا نحتاج لتبديل الرموز مثل جوجل)
                     string rawMessage = Convert.ToBase64String(memoryStream.ToArray());
 
-                    using var client = new HttpClient();
-                    client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+                    using var httpClient = _httpFactory.CreateClient();
+                    httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
 
                     // Graph API يتوقع أن نرسل الـ Base64 كنص عادي (text/plain)
                     var content = new StringContent(rawMessage, System.Text.Encoding.UTF8, "text/plain");
 
                     // الإرسال مباشرة عبر الـ EndPoint الخاص بـ مايكروسوفت
-                    var response = await client.PostAsync("https://graph.microsoft.com/v1.0/me/sendMail", content);
+                    var response = await httpClient.PostAsync("https://graph.microsoft.com/v1.0/me/sendMail", content);
 
                     if (!response.IsSuccessStatusCode)
                     {
@@ -490,12 +505,12 @@ namespace Emaily.BLL.Helpers.Services
 
             if (string.IsNullOrEmpty(clientId) || string.IsNullOrEmpty(clientSecret))
             {
-                string errorMsg = $"Missing client ID or secret in appsettings for {providerName} OAuth.";
+                string errorMsg = $"Missing httpClient ID or secret in appsettings for {providerName} OAuth.";
                 _logger.LogCritical(new Log(Guid.Empty, errorMsg));
                 return new SendEmailResponseDto { Success = false, ErrorMessage = errorMsg };
             }
 
-            using var httpClient = new HttpClient();
+            using var httpClient = _httpFactory.CreateClient();
             var requestData = new FormUrlEncodedContent(
             [
                 new KeyValuePair<string, string>("client_id", clientId),

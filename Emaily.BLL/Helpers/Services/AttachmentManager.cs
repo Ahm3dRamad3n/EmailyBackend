@@ -2,9 +2,11 @@
 using Azure.Storage.Blobs.Models;
 using Emaily.BLL.DTOs;
 using Emaily.BLL.Helpers.Interfaces;
+using FileSignatures;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
+using System.IO;
 
 namespace Emaily.BLL.Helpers.Services
 {
@@ -13,7 +15,7 @@ namespace Emaily.BLL.Helpers.Services
         private readonly ILoggerService _logger = logger;
         private readonly string _connectionString = configuration["BS_CONNECTION_STRING"] ??
                   throw new Exception("BS_CONNECTION_STRING is not configured in appsettings.json or environment variables.");
-        private readonly string[] AllowedExtensions = [".pdf", ".png", ".jpg", ".jpeg", ".docx"];
+        private static readonly FileFormatInspector Inspector = new();
 
         public enum AttachmentSource
         {
@@ -42,15 +44,16 @@ namespace Emaily.BLL.Helpers.Services
             var containerClient = blobServiceClient.GetBlobContainerClient(containerName);
 
             // يتأكد من إنشاء الحاوية إن لم تكن موجودة، ويجعلها عامة للقراءة
-            containerClient.CreateIfNotExists(PublicAccessType.Blob);
+            containerClient.CreateIfNotExists(PublicAccessType.None);
 
             var uniqueFileName = Guid.NewGuid().ToString() + Path.GetExtension(file.FileName);
             var blobClient = containerClient.GetBlobClient(uniqueFileName);
 
+            var safeType = GetContentType(Path.GetExtension(file.FileName));      // never trust file.ContentType
             using (var stream = file.OpenReadStream())
             {
                 // الرفع المباشر المتزامن
-                blobClient.Upload(stream, new BlobHttpHeaders { ContentType = file.ContentType });
+                blobClient.Upload(stream, new BlobHttpHeaders { ContentType = safeType, ContentDisposition = containerName });
             }
 
             return blobClient.Uri.ToString();
@@ -106,10 +109,10 @@ namespace Emaily.BLL.Helpers.Services
 
             var properties = blobClient.GetProperties().Value;
 
-            return new FormFile(memoryStream, 0, memoryStream.Length, "attachment", fileName)
+            return new FormFile(memoryStream, 0, memoryStream.Length, containerName, fileName)
             {
                 Headers = new HeaderDictionary(),
-                ContentType = properties.ContentType ?? GetContentType(fileName)
+                ContentType = properties.ContentType ?? GetContentType(Path.GetExtension(fileName))
             };
         }
 
@@ -146,49 +149,50 @@ namespace Emaily.BLL.Helpers.Services
             return formFile;
         }
 
+        private static readonly Dictionary<string, string> AllowedMimeTypes = new()
+        {
+            [".png"] = "image/png",
+            [".jpg"] = "image/jpeg",
+            [".jpeg"] = "image/jpeg",
+            [".pdf"] = "application/pdf",
+            [".docx"] = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            [".xlsx"] = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            [".zip"] = "application/zip",
+            [".txt"] = "text/plain"
+        };
+
         public bool IsValidFileSignature(IFormFile? file)
         {
             if (file == null || file.Length == 0)
                 return false;
 
-            var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
+            var extension = Path.GetExtension(file.FileName)
+                .ToLowerInvariant();
 
-            if (!AllowedExtensions.Contains(extension))
+            if (!AllowedMimeTypes.TryGetValue(extension, out var expectedMimeType))
                 return false;
 
             using var stream = file.OpenReadStream();
-            using var reader = new BinaryReader(stream);
-            var fileBytes = reader.ReadBytes(8);
 
-            if (fileBytes.Length == 0) return false;
+            var detectedFormat = Inspector.DetermineFileFormat(stream);
 
-            return extension switch
-            {
-                ".png" => fileBytes.Take(8).SequenceEqual(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }),
+            if (detectedFormat == null)
+                return false;
 
-                ".jpg" or ".jpeg" => fileBytes.Take(3).SequenceEqual(new byte[] { 0xFF, 0xD8, 0xFF }),
-
-                ".pdf" => fileBytes.Take(4).SequenceEqual("%PDF"u8.ToArray()), // تبدأ بـ %PDF
-
-                // ملفات DOCX هي في الواقع ملفات ZIP وتبدأ بحروف PK
-                ".docx" => fileBytes.Take(4).SequenceEqual(new byte[] { 0x50, 0x4B, 0x03, 0x04 }) ||
-                           fileBytes.Take(4).SequenceEqual(new byte[] { 0x50, 0x4B, 0x05, 0x06 }) ||
-                           fileBytes.Take(4).SequenceEqual(new byte[] { 0x50, 0x4B, 0x07, 0x08 }),
-
-                _ => false,
-            };
+            return string.Equals(
+                detectedFormat.MediaType,
+                expectedMimeType,
+                StringComparison.OrdinalIgnoreCase
+            );
         }
 
-        private static string GetContentType(string path)
+        static string GetContentType(string ext)
         {
-            var ext = Path.GetExtension(path).ToLowerInvariant();
-            return ext switch
-            {
-                ".jpg" or ".jpeg" => "image/jpeg",
-                ".png" => "image/png",
-                ".pdf" => "application/pdf",
-                _ => "application/octet-stream"
-            };
+            ext = ext.ToLowerInvariant();
+
+            if (!AllowedMimeTypes.TryGetValue(ext, out var MimeType))
+                return "application/octet-stream"; // نوع افتراضي للملفات غير المعروفة
+            return MimeType;
         }
     }
 }

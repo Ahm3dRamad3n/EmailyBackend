@@ -8,6 +8,9 @@ using Emaily.DAL.Entities;
 using Emaily.DAL.Interfaces;
 using Emaily.DAL.Repositories;
 using Hangfire;
+using Hangfire.Common;
+using Hangfire.States;
+using Hangfire.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -18,6 +21,13 @@ namespace Emaily.BLL
 {
     public static class DependencyInjection
     {
+        public class JobRetentionAttribute : JobFilterAttribute, IApplyStateFilter
+        {
+            public void OnStateApplied(ApplyStateContext ctx, IWriteOnlyTransaction tx)
+            => ctx.JobExpirationTimeout = TimeSpan.FromDays(1);
+            public void OnStateUnapplied(ApplyStateContext ctx, IWriteOnlyTransaction tx) { }
+        }
+
         public static IServiceCollection AddBusinessLogicLayer(this IServiceCollection services, IConfiguration configuration)
         {
             string connectionString = configuration["DB_CONNECTION_STRING"] ?? throw new InvalidOperationException("DB_CONNECTION_STRING environment variable is not set.");
@@ -37,6 +47,8 @@ namespace Emaily.BLL
            .UseRecommendedSerializerSettings()
            .UseSqlServerStorage(connectionString));
             services.AddHangfireServer();
+            GlobalConfiguration.Configuration.UseFilter(new JobRetentionAttribute());
+            GlobalJobFilters.Filters.Add(new AutomaticRetryAttribute { Attempts = 0 });
 
             services.AddMemoryCache();
 

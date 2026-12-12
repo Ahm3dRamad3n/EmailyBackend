@@ -76,20 +76,29 @@ builder.Services.AddRateLimiter(options =>
         await context.HttpContext.Response.WriteAsync("{\"error\": \"Too many requests. Please try again later.\"}", token);
     };
 
-    static string ClientIp(HttpContext c) => c.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-
     options.AddPolicy("forOAuth", httpContext =>
-        RateLimitPartition.GetSlidingWindowLimiter(ClientIp(httpContext), _ => new SlidingWindowRateLimiterOptions
+        RateLimitPartition.GetSlidingWindowLimiter(httpContext.GetClientIpAddress(), _ => new SlidingWindowRateLimiterOptions
         {
-            PermitLimit = 20,
+            PermitLimit = 15,
             Window = TimeSpan.FromMinutes(1),
             SegmentsPerWindow = 4,
             QueueLimit = 0
         }));
+    options.AddPolicy("forSupport", httpContext =>
+    {
+        return RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: httpContext.GetClientIpAddress(),
+            factory: partition => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 5,
+                Window = TimeSpan.FromMinutes(10),
+                QueueLimit = 0
+            });
+    });
     options.AddPolicy("forSubmit", httpContext =>
     {
         var key = httpContext.Request.RouteValues["PublicApiKey"]?.ToString() ?? "no-key";
-        return RateLimitPartition.GetSlidingWindowLimiter($"{key}|{ClientIp(httpContext)}", _ => new SlidingWindowRateLimiterOptions
+        return RateLimitPartition.GetSlidingWindowLimiter($"{key}|{httpContext.GetClientIpAddress()}", _ => new SlidingWindowRateLimiterOptions
         {
             PermitLimit = 20,
             Window = TimeSpan.FromMinutes(1),
@@ -99,11 +108,11 @@ builder.Services.AddRateLimiter(options =>
     });
     options.AddPolicy("perUser", httpContext =>
     {
-        var userId = httpContext.User.FindFirstValue(ClaimTypes.NameIdentifier);
-        var partitionKey = !string.IsNullOrEmpty(userId) ? userId : httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var userId = httpContext.User.GetUserIdString();
+        var PartitionKey = !string.IsNullOrEmpty(userId) ? userId : httpContext.GetClientIpAddress();
 
         return RateLimitPartition.GetFixedWindowLimiter(
-            partitionKey: partitionKey,
+            partitionKey: PartitionKey,
             factory: partition => new FixedWindowRateLimiterOptions
             {
                 PermitLimit = 60,
@@ -113,8 +122,7 @@ builder.Services.AddRateLimiter(options =>
     });
     options.AddPolicy("perUserWrite", httpContext =>
     {
-        var userId = httpContext.User.FindFirstValue(ClaimTypes.NameIdentifier)
-                     ?? httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var userId = httpContext.User.GetUserIdString();
         return RateLimitPartition.GetSlidingWindowLimiter(userId, _ => new SlidingWindowRateLimiterOptions
         {
             PermitLimit = 20,
@@ -288,7 +296,8 @@ if (string.IsNullOrEmpty(hangfireLogin) || string.IsNullOrEmpty(hangfirePassword
     throw new Exception("Hangfire login credentials are missing in configuration.");
 }
 
-GlobalJobFilters.Filters.Add(new AutomaticRetryAttribute { Attempts = 0 });
+
+bool isDevelopment = app.Environment.IsDevelopment();
 
 app.UseHangfireDashboard("/hangfire", new DashboardOptions
 {
@@ -297,8 +306,8 @@ app.UseHangfireDashboard("/hangfire", new DashboardOptions
     [
         new BasicAuthAuthorizationFilter(new BasicAuthAuthorizationFilterOptions
         {
-            RequireSsl = false, // يُفضل جعلها true عند الرفع على السيرفر إذا كان لديك شهادة SSL (HTTPS)
-            SslRedirect = false,
+            RequireSsl = !isDevelopment, // يُفضل جعلها true عند الرفع على السيرفر إذا كان لديك شهادة SSL (HTTPS)
+            SslRedirect = !isDevelopment,
             LoginCaseSensitive = true,
             Users =
             [
@@ -311,11 +320,11 @@ app.UseHangfireDashboard("/hangfire", new DashboardOptions
         })
     ]
 });
+RecurringJob.AddOrUpdate<SubscriptionMonitorHelper>("subscription-monitor", x => x.ExecuteAsync(), "0 6 * * *"); // Every day at 6 AM UTC
 
-RecurringJob.AddOrUpdate<SubscriptionMonitorHelper>("subscription-monitor", x => x.ExecuteAsync(), "0 6 * * *");
 
 
-if (app.Environment.IsDevelopment())
+if (isDevelopment)
 {
     app.UseCors("AllowFrontendInDevelopment");
     app.UseSwagger();
