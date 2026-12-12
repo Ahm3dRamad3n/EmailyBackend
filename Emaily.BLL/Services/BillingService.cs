@@ -217,7 +217,7 @@ namespace Emaily.BLL.Services
                                 col.Item().Text("Emaily Inc.").FontSize(12).Bold().FontColor(primaryColor);
                                 col.Item().Text("123 Tech Boulevard");
                                 col.Item().Text("Cloud City, Web 10101");
-                                col.Item().Text("support@emaily.com");
+                                col.Item().Text("emaily-plus.vercel.app");
                             });
                         });
 

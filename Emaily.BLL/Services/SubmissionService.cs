@@ -52,6 +52,10 @@ namespace Emaily.BLL.Services
         private readonly string _jsonCredentials;
         private readonly dynamic[] _aiProviders;
 
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, ConfigurationManager<OpenIdConnectConfiguration>> _oidcManagers = new();
+        private static readonly HttpClient _jwksHttp = new() { Timeout = TimeSpan.FromSeconds(5) };
+        private const string FirebaseJwksUri = "https://firebaseappcheck.googleapis.com/v1/jwks";
+
 
         public SubmissionService(IUnitOfWork uow, IEmailSenderService emailSenderService, IConfiguration configuration, IHttpClientFactory httpClientFactory, ILoggerService logger, IBackgroundJobClient backgroundJobClient, IAttachmentManager attachmentManager, IWebhookSenderService webhookSenderService)
         {
@@ -528,110 +532,74 @@ namespace Emaily.BLL.Services
 
         private async Task<bool> VerifyAppCheckTokenAsync(Guid userId, string token, string? projectAppCheckSecret, string? expectedIssuer = null)
         {
-            if (string.IsNullOrEmpty(token))
-            {
-                return false;
-            }
-
-            var tokenHandler = new JwtSecurityTokenHandler();
-
+            if (string.IsNullOrEmpty(token) || token.Length > 4096) return false;
+            var handler = new JwtSecurityTokenHandler();
             try
             {
-                if (!tokenHandler.CanReadToken(token))
-                {
-                    return false;
-                }
-                var jwtToken = tokenHandler.ReadJwtToken(token);
-
-                var algorithm = jwtToken.Header.Alg;
-                var tokenIssuer = jwtToken.Issuer;
-
-                var validationParameters = new TokenValidationParameters
+                if (!handler.CanReadToken(token)) return false;
+                var jwt = handler.ReadJwtToken(token);
+                var p = new TokenValidationParameters
                 {
                     ValidateLifetime = true,
-                    ClockSkew = TimeSpan.Zero,
-                    ValidateAudience = false
+                    RequireExpirationTime = true,
+                    ClockSkew = TimeSpan.FromSeconds(30),
+                    ValidateIssuerSigningKey = true
                 };
-
-                // 1. التعامل مع التشفير المتماثل (Custom App)
-                if (algorithm == SecurityAlgorithms.HmacSha256)
+                if (jwt.Header.Alg == SecurityAlgorithms.HmacSha256)
                 {
-                    if (string.IsNullOrEmpty(projectAppCheckSecret))
-                    {
-                        return false;
-                    }
-
-                    validationParameters.ValidateIssuerSigningKey = true;
-                    validationParameters.IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(projectAppCheckSecret));
-
-                    validationParameters.ValidateIssuer = !string.IsNullOrEmpty(expectedIssuer);
-                    if (validationParameters.ValidateIssuer)
-                    {
-                        validationParameters.ValidIssuer = expectedIssuer;
-                    }
-
-                    var principal = await tokenHandler.ValidateTokenAsync(token, validationParameters);
-                    return principal.IsValid;
+                    if (string.IsNullOrEmpty(projectAppCheckSecret)) return false;
+                    p.IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(projectAppCheckSecret));
+                    p.ValidateIssuer = !string.IsNullOrEmpty(expectedIssuer);
+                    p.ValidIssuer = expectedIssuer;
+                    p.ValidateAudience = false;
                 }
-                // 2. التعامل مع المزودين الخارجيين (RS256)
-
-                else if (algorithm == SecurityAlgorithms.RsaSha256)
+                else if (jwt.Header.Alg == SecurityAlgorithms.RsaSha256)
                 {
-
-                    if (string.IsNullOrEmpty(tokenIssuer))
+                    // The issuer MUST come from the project owner's template settings, never from the token.
+                    if (string.IsNullOrWhiteSpace(expectedIssuer)) return false;
+                    var issuer = expectedIssuer.TrimEnd('/');
+                    if (!string.Equals(jwt.Issuer?.TrimEnd('/'), issuer, StringComparison.Ordinal)) return false;
+                    if (!Uri.TryCreate(issuer, UriKind.Absolute, out var issuerUri) || issuerUri.Scheme != Uri.UriSchemeHttps) return false;
+                    p.ValidateIssuer = true;
+                    p.ValidIssuer = issuer;
+                    if (issuerUri.Host == "firebaseappcheck.googleapis.com")
                     {
-                        return false;
-                    }
-
-                    // توجيه ذكي لـ Firebase
-                    if (tokenIssuer.Contains("firebaseappcheck.googleapis.com"))
-                    {
-                        var jwksUri = "https://firebaseappcheck.googleapis.com/v1/jwks";
-
-                        using var httpClient = new HttpClient();
-                        var jsonJwks = await httpClient.GetStringAsync(jwksUri);
-
-                        // جلب المفاتيح العامة مباشرة
-                        var jwks = new JsonWebKeySet(jsonJwks);
-
-                        validationParameters.ValidateIssuerSigningKey = true;
-                        validationParameters.IssuerSigningKeys = jwks.GetSigningKeys();
-                        validationParameters.ValidateIssuer = true;
-                        validationParameters.ValidIssuer = tokenIssuer; // أو رابط فايربيز الثابت حسب رغبتك
-
-                        var principal = await tokenHandler.ValidateTokenAsync(token, validationParameters);
-                        return principal.IsValid;
+                        // issuer must look like https://firebaseappcheck.googleapis.com/<PROJECT_NUMBER>
+                        var projectNumber = issuerUri.AbsolutePath.Trim('/');
+                        if (projectNumber.Length == 0 || !projectNumber.All(char.IsDigit)) return false;
+                        var jsonJwks = await _jwksHttp.GetStringAsync(FirebaseJwksUri);  // add a 1 hour cache, see the note below
+                        p.IssuerSigningKeys = new JsonWebKeySet(jsonJwks).GetSigningKeys();
+                        p.ValidateAudience = true;
+                        p.ValidAudiences = [$"projects/{projectNumber}"];
                     }
                     else
                     {
-                        // باقي المزودين القياسيين (Auth0, AWS, etc.)
-                        var discoveryEndpoint = $"{tokenIssuer.TrimEnd('/')}/.well-known/openid-configuration";
-
-                        var configurationManager = new Microsoft.IdentityModel.Protocols.ConfigurationManager<OpenIdConnectConfiguration>(
-                            discoveryEndpoint,
-                            new OpenIdConnectConfigurationRetriever(),
-                            new HttpDocumentRetriever { RequireHttps = true });
-
-                        var openIdConfig = await configurationManager.GetConfigurationAsync(CancellationToken.None);
-
-                        validationParameters.ValidateIssuerSigningKey = true;
-                        validationParameters.IssuerSigningKeys = openIdConfig.SigningKeys;
-                        validationParameters.ValidateIssuer = true;
-                        validationParameters.ValidIssuer = tokenIssuer;
-
-                        var principal = await tokenHandler.ValidateTokenAsync(token, validationParameters);
-                        return principal.IsValid;
+                        if (!await UrlSafety.IsPublicHttpsUrlAsync(issuer)) return false;   // blocks SSRF to private ranges
+                        var mgr = _oidcManagers.GetOrAdd(issuer, 
+                            iss => new ConfigurationManager<OpenIdConnectConfiguration>(
+                                $"{iss}/.well-known/openid-configuration",
+                                new OpenIdConnectConfigurationRetriever(),
+                                new HttpDocumentRetriever(_jwksHttp) { RequireHttps = true }
+                            )
+                            { AutomaticRefreshInterval = TimeSpan.FromHours(6) }
+                        );
+                        var cfg = await mgr.GetConfigurationAsync(CancellationToken.None);
+                        p.IssuerSigningKeys = cfg.SigningKeys;
+                        p.ValidateAudience = false;    // generic OIDC: audience is provider specific
                     }
                 }
                 else
                 {
-                    _logger.LogWarning(new Log(userId, $"Unsupported JWT Algorithm: {algorithm}", null, null));
+                    _logger.LogWarning(new Log(userId, $"Unsupported JWT Algorithm: {jwt.Header.Alg}", null, null));
                     return false;
                 }
+
+                var result = await handler.ValidateTokenAsync(token, p);
+                return result.IsValid;
             }
             catch (SecurityTokenException)
             {
-                _logger.LogWarning(new Log(userId, "Invalid or Expired App Check token.", null, null));
+                _logger.LogWarning(new Log(userId, "Invalid or expired App Check token.", null, null));
                 return false;
             }
             catch (Exception ex)

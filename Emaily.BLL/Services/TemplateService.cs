@@ -48,6 +48,9 @@ namespace Emaily.BLL.Services
 
         public async Task<Result<TemplateDetailsDto>> CreateTemplateAsync(string projectId, CreateTemplateDto dto)
         {
+            if (dto.EnableAppCheck == true && string.IsNullOrWhiteSpace(dto.Issuer) && string.IsNullOrWhiteSpace(dto.AppCheckSecret))
+                return Result<TemplateDetailsDto>.Failure("App Check needs an Issuer (RS256/Firebase) or a secret (HS256).", StatusCodes.Status400BadRequest);
+
             var project = await _uow.Projects.FindAsync(p => p.Id == projectId && !p.IsDeleted);
             if (project == null) return Result<TemplateDetailsDto>.Failure("Project not found or access denied.", StatusCodes.Status403Forbidden);
             if (project.IsLocked)
@@ -113,6 +116,9 @@ namespace Emaily.BLL.Services
 
         public async Task<Result<TemplateDetailsDto>> UpdateTemplateAsync(Guid projectOwner, string templateId, UpdateTemplateDto dto)
         {
+            if (dto.EnableAppCheck == true && string.IsNullOrWhiteSpace(dto.Issuer) && string.IsNullOrWhiteSpace(dto.AppCheckSecret))
+                return Result<TemplateDetailsDto>.Failure("App Check needs an Issuer (RS256/Firebase) or a secret (HS256).", StatusCodes.Status400BadRequest);
+
             var template = await _uow.Templates.FindAsync(t => t.Id == templateId && !t.IsDeleted);
             if (template == null) return Result<TemplateDetailsDto>.Failure("Template not found.", StatusCodes.Status404NotFound);
 

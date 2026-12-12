@@ -322,8 +322,6 @@ app.UseHangfireDashboard("/hangfire", new DashboardOptions
 });
 RecurringJob.AddOrUpdate<SubscriptionMonitorHelper>("subscription-monitor", x => x.ExecuteAsync(), "0 6 * * *"); // Every day at 6 AM UTC
 
-
-
 if (isDevelopment)
 {
     app.UseCors("AllowFrontendInDevelopment");
@@ -332,8 +330,17 @@ if (isDevelopment)
 }
 else
 {
+    app.UseHsts();
     app.UseCors("AllowFrontend");
 }
+
+app.Use(async (context, next) =>
+{
+    context.Response.Headers.XContentTypeOptions = "nosniff";
+    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+    context.Response.Headers.Remove("X-Powered-By");
+    await next();
+});
 
 app.UseHttpsRedirection();
 

@@ -13,13 +13,13 @@ namespace Emaily.API.Controllers
     [Route("api")]
     [ApiController]
     [EnableCors("AllowAllOrigins")]
-    [EnableRateLimiting("forSubmit")]
     [AllowAnonymous]
     public class SubmitController(ISubmissionService submissionService) : ControllerBase
     {
         private readonly ISubmissionService _submissionService = submissionService;
 
         [HttpPost("submit/{PublicApiKey}")]
+        [EnableRateLimiting("forSubmit")]
         [RequestSizeLimit(3 * 1024 * 1024)] // 3 MB
         public async Task<IActionResult> Submit(string PublicApiKey, [FromBody] SubmitDto dto)
         {
@@ -30,6 +30,7 @@ namespace Emaily.API.Controllers
         }
 
         [HttpPost("support")]
+        [EnableRateLimiting("forSupport")]
         [RequestSizeLimit(5 * 1024 * 1024)] // 5 MB
         public async Task<IActionResult> Support([FromForm] SupportDto dto)
         {

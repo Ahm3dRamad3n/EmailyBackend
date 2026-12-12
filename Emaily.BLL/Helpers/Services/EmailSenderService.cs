@@ -211,14 +211,22 @@ namespace Emaily.BLL.Helpers.Services
             return message;
         }
 
-        // --- الطريقة الأولى: App Password / SMTP التقليدي ---
         private async Task<SendEmailResponseDto> SendViaSmtpAppPasswordAsync(Service serviceProvider, SendEmailDto dto)
         {
-            if (!AllowedSmtpPorts.Contains(serviceProvider.ServiceAppPassword!.SmtpPort)) 
+            var host = serviceProvider.ServiceAppPassword!.SmtpHost;
+            var port = serviceProvider.ServiceAppPassword!.SmtpPort;
+
+            if (!AllowedSmtpPorts.Contains(port)) 
                 return new SendEmailResponseDto
                 {
                     Success = false,
                     ErrorMessage = $"SMTP port is not allowed, allowed ports are: {string.Join(", ", AllowedSmtpPorts)}"
+                };
+            if (!await UrlSafety.IsPublicHostAsync(host))
+                return new SendEmailResponseDto
+                {
+                    Success = false,
+                    ErrorMessage = $"SMTP host '{host}' is not a public host."
                 };
 
             var decryptedPassword = _encryptionHelper.Decrypt(serviceProvider.ServiceAppPassword!.EncryptedPassword);
@@ -227,7 +235,7 @@ namespace Emaily.BLL.Helpers.Services
             try
             {
                 using var smtpClient = new SmtpClient();
-                await smtpClient.ConnectAsync(serviceProvider.ServiceAppPassword.SmtpHost, serviceProvider.ServiceAppPassword.SmtpPort, SecureSocketOptions.StartTls);
+                await smtpClient.ConnectAsync(host, port, port == 465 ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.StartTls);
                 await smtpClient.AuthenticateAsync(serviceProvider.ServiceAppPassword.Username, decryptedPassword);
                 await smtpClient.SendAsync(emailMessage);
                 await smtpClient.DisconnectAsync(true);
@@ -250,7 +258,6 @@ namespace Emaily.BLL.Helpers.Services
             }
         }
        
-        // --- الطريقة الثانية: عبر API (مثل Resend, SendGrid) ---
         private async Task<SendEmailResponseDto> SendViaExternalApiAsync(Service serviceProvider, SendEmailDto dto)
         {
             var decryptedApiKey = _encryptionHelper.Decrypt(serviceProvider.ServiceApiKey!.SecretApiKey);
@@ -378,7 +385,7 @@ namespace Emaily.BLL.Helpers.Services
 
             return new SendEmailResponseDto { Success = true, FromName = serviceProvider.FromName, FromEmail = serviceProvider.FromEmail };
         }
-        // --- الدالة الأساسية للإرسال عبر OAuth ---
+
         private async Task<SendEmailResponseDto> SendViaOAuthAsync(Service serviceProvider, SendEmailDto dto)
         {
             if (serviceProvider.ServiceOauth == null || string.IsNullOrEmpty(serviceProvider.ServiceOauth.RefreshToken))
@@ -478,8 +485,6 @@ namespace Emaily.BLL.Helpers.Services
                 };
             }
         }  
-        
-        // --- دالة مساعدة لتجديد الـ Access Token ---
         private async Task<SendEmailResponseDto> RefreshOAuthTokenAsync(ServiceOauth oauthData)
         {
             string providerName = oauthData.OauthProvider;
