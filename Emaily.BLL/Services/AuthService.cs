@@ -185,7 +185,7 @@ namespace Emaily.BLL.Services
             return true;
         }
 
-        private async Task<bool> RevokeAllForUserAsync(Guid userId)
+        public async Task<bool> RevokeAllForUserAsync(Guid userId)
         {
             var savedTokens = await _uow.RefreshTokens.FindAllAsync(t => t.UserId == userId && !t.IsRevoked);
 

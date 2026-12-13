@@ -66,6 +66,7 @@ namespace Emaily.BLL
 
             services.AddScoped<IEncryptionHelper, EncryptionHelper>();
             services.AddScoped<IAttachmentManager, AttachmentManager>();
+            services.AddScoped<IOAuthLinkState, OAuthLinkState>();
             services.AddScoped<ITokenService, TokenService>();
             services.AddScoped<IPlanManager, PlanManager>();
             services.AddScoped<IEmailSenderService, EmailSenderService>();

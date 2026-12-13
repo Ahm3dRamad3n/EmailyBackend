@@ -15,6 +15,5 @@ namespace Emaily.BLL.Helpers.Interfaces
         string? ValidateEmailVerificationToken(string token);
         void RevokeToken(string token, TokenPurpose purpose);
         bool IsTokenRevoked(string token, TokenPurpose purpose);
-
     }
 }

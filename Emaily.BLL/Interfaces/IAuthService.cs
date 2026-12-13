@@ -9,6 +9,7 @@ namespace Emaily.BLL.Interfaces
         Task<Result<AuthResponseDto>> RegisterAsync(RegisterDto dto);
         Task<Result<AuthResponseDto>> LoginAsync(LoginDto dto);
         Task<Result<AuthResponseDto>> RefreshTokenAsync(string refreshToken);
+        Task<bool> RevokeAllForUserAsync(Guid userId);
         Task<bool> LogoutAsync(Guid userId, string refreshToken, string accessToken);
         Task<bool> ForgotPasswordAsync(string email);
         Task<bool> ResetPasswordAsync(ResetPasswordDto dto);

@@ -6,8 +6,8 @@ namespace Emaily.BLL.DTOs.Service
     public class UpdateServiceDto
     {
 
-        [ValidEmail]
-        public string FromEmail { get; set; } = null!;
+        [ValidEmail(AllowNull: true)]
+        public string? FromEmail { get; set; }
         
         [RequiredText]
         public string FromName { get; set; } = null!;

@@ -12,6 +12,7 @@ namespace Emaily.BLL.Interfaces
         Task<Result<IEnumerable<ServiceDto>>> GetProjectServicesAsync(string projectId);
         Task<Result<ServiceDto>> AddServiceAsync(Guid userId, CreateServiceDto dto);
         Task<Result<ServiceDto>> UpdateServiceAsync(string serviceId, UpdateServiceDto dto);
+        Task<Result<ServiceDto>> SaveOAuthServiceAsync(Guid userId, OAuthServiceInput input);
         Task<bool> DeleteServiceAsync(string serviceId);
         Task<bool> ToggleStatusAsync(string serviceId, bool isActive);
         Task<Result<bool>> LinkServiceToProjectAsync(string serviceId, string projectId);

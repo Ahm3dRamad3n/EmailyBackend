@@ -233,6 +233,5 @@ namespace Emaily.BLL.Helpers.Services
             if (string.IsNullOrEmpty(accessToken)) return true;
             return _cache.TryGetValue(GetBlacklistKey(accessToken, purpose), out _);
         }
-
     }
 }

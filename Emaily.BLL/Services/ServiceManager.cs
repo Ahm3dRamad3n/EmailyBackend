@@ -87,6 +87,9 @@ namespace Emaily.BLL.Services
 
         public async Task<Result<ServiceDto>> AddServiceAsync(Guid userId, CreateServiceDto dto)
         {
+            if (dto.ProviderType == Service.ProviderTypes.OAuth)
+                return Result<ServiceDto>.Failure("Use the OAuth flow to add an OAuth service.", StatusCodes.Status400BadRequest);
+
             Service service = null!;
             var error = await _userLock.ExecuteAsync(userId, async () =>
             {
@@ -111,6 +114,7 @@ namespace Emaily.BLL.Services
                     IsActive = true,
                     IsDeleted = false
                 };
+
                 if (dto.ProviderType == Service.ProviderTypes.AppPassword)
                 {
                     service.ServiceAppPassword = new ServiceAppPassword
@@ -129,16 +133,7 @@ namespace Emaily.BLL.Services
                         SecretApiKey = _encryptionHelper.Encrypt(dto.ServiceApiKey.SecretApiKey)
                     };
                 }
-                else if (dto.ProviderType == Service.ProviderTypes.OAuth)
-                {
-                    service.ServiceOauth = new ServiceOauth
-                    {
-                        OauthProvider = dto.ServiceOauth!.OauthProvider,
-                        AccessToken = _encryptionHelper.Encrypt(dto.ServiceOauth.AccessToken),      // was plaintext
-                        RefreshToken = _encryptionHelper.Encrypt(dto.ServiceOauth.RefreshToken),    // was plaintext
-                        TokenExpiry = dto.ServiceOauth.TokenExpiry
-                    };
-                }
+           
                 await _uow.Services.AddAsync(service);
                 await _uow.CompleteAsync();
                 return (Result<ServiceDto>?)null;      // null = success, continue below
@@ -162,12 +157,7 @@ namespace Emaily.BLL.Services
                     ProviderName = service.ServiceApiKey.ProviderName
                 } : null,
 
-                ServiceOauth = service.ServiceOauth != null ? new ServiceOauthDto
-                {
-                    OauthProvider = service.ServiceOauth.OauthProvider,
-                    TokenExpiry = service.ServiceOauth.TokenExpiry,
-                    IsOAuthConnected = !string.IsNullOrEmpty(service.ServiceOauth.AccessToken) && !string.IsNullOrEmpty(service.ServiceOauth.RefreshToken)
-                } : null,
+                ServiceOauth = null,
 
                 ServiceAppPassword = service.ServiceAppPassword != null ? new ServiceAppPasswordDto
                 {
@@ -203,16 +193,12 @@ namespace Emaily.BLL.Services
                 if (!string.IsNullOrEmpty(dto.ServiceApiKey?.SecretApiKey))
                     service.ServiceApiKey.SecretApiKey = _encryptionHelper.Encrypt(dto.ServiceApiKey.SecretApiKey);
             }
-            else if (service.ProviderType == Service.ProviderTypes.OAuth && service.ServiceOauth != null)
+
+            if (service.ProviderType != Service.ProviderTypes.OAuth)
             {
-                if (!string.IsNullOrEmpty(dto.ServiceOauth?.AccessToken))
-                    service.ServiceOauth.AccessToken = _encryptionHelper.Encrypt(dto.ServiceOauth.AccessToken);
-                if (!string.IsNullOrEmpty(dto.ServiceOauth?.RefreshToken))
-                    service.ServiceOauth.RefreshToken = _encryptionHelper.Encrypt(dto.ServiceOauth.RefreshToken);
-                service.ServiceOauth.TokenExpiry = dto.ServiceOauth?.TokenExpiry ?? service.ServiceOauth.TokenExpiry;
+                service.FromEmail = dto.FromEmail ?? service.FromEmail;
             }
 
-            service.FromEmail = dto.FromEmail ?? service.FromEmail;
             service.FromName = dto.FromName ?? service.FromName;
 
             _uow.Services.Update(service);
@@ -247,6 +233,131 @@ namespace Emaily.BLL.Services
                     Username = service.ServiceAppPassword.Username
                 } : null
             });
+        }
+
+        public async Task<Result<ServiceDto>> SaveOAuthServiceAsync(Guid userId, OAuthServiceInput input)
+        {
+            if (input.Provider != ServiceOauth.OauthProviders.Google &&
+                input.Provider != ServiceOauth.OauthProviders.Microsoft)
+                return Result<ServiceDto>.Failure("Invalid OAuth provider.", StatusCodes.Status400BadRequest);
+
+            if (string.IsNullOrEmpty(input.AccessToken) || string.IsNullOrEmpty(input.RefreshToken))
+                return Result<ServiceDto>.Failure("The authorization is incomplete. Authorize the account again.", StatusCodes.Status400BadRequest);
+
+            if (string.IsNullOrWhiteSpace(input.FromEmail) || !input.FromEmail.Contains('@'))
+                return Result<ServiceDto>.Failure("The connected mailbox address is missing.", StatusCodes.Status400BadRequest);
+
+            Service service = null!;
+
+            var error = await _userLock.ExecuteAsync(userId, async () =>
+            {
+                // ============ نية Relink: خدمة موجودة، نفس المستخدم، نفس المزود، نفس الصندوق ============
+                if (!string.IsNullOrEmpty(input.ServiceId))
+                {
+                    var existing = await _uow.Services.FindAsync(
+                        s => s.Id == input.ServiceId && s.UserId == userId && !s.IsDeleted,
+                        includes: s => s.Include(s => s.ServiceOauth));
+
+                    if (existing == null || existing.ProviderType != Service.ProviderTypes.OAuth)
+                        return Result<ServiceDto>.Failure("Service not found or access denied.", StatusCodes.Status404NotFound);
+
+                    if (existing.ServiceOauth == null ||
+                        !string.Equals(existing.ServiceOauth.OauthProvider, input.Provider, StringComparison.OrdinalIgnoreCase))
+                        return Result<ServiceDto>.Failure(
+                            "You cannot switch the OAuth provider of an existing service. Create a new service instead.",
+                            StatusCodes.Status400BadRequest);
+
+                    if (!string.Equals(existing.FromEmail, input.FromEmail, StringComparison.OrdinalIgnoreCase))
+                        return Result<ServiceDto>.Failure(
+                            $"This service is linked to {existing.FromEmail}. Create a new service to connect {input.FromEmail}.",
+                            StatusCodes.Status400BadRequest);
+
+                    // آخر موافقة ناجحة تكسب (الترتيب المتفق عليه)
+                    existing.ServiceOauth.AccessToken = _encryptionHelper.Encrypt(input.AccessToken);
+                    existing.ServiceOauth.RefreshToken = _encryptionHelper.Encrypt(input.RefreshToken);
+                    existing.ServiceOauth.TokenExpiry = input.TokenExpiry ?? DateTime.UtcNow;
+
+                    _uow.Services.Update(existing);
+                    await _uow.CompleteAsync();
+                    service = existing;
+                    return (Result<ServiceDto>?)null;
+                }
+
+                // ============ نية Add: معرّف مولّد من السيرفر ============
+                if (string.IsNullOrWhiteSpace(input.NewServiceId))
+                    return Result<ServiceDto>.Failure("The authorization link is invalid. Start again from the app.", StatusCodes.Status400BadRequest);
+
+                var already = await _uow.Services.FindAsync(
+                    s => s.Id == input.NewServiceId,
+                    includes: s => s.Include(s => s.ServiceOauth));
+
+                if (already != null)
+                {
+                    if (already.UserId != userId)
+                        return Result<ServiceDto>.Failure("Service not found or access denied.", StatusCodes.Status404NotFound);
+
+                    service = already;
+                    return (Result<ServiceDto>?)null;   // idempotent: مفيش إدخال جديد
+                }
+
+                // فحوصات الخطة — منقولة بالحرف من AddServiceAsync
+                var subscriptions = await _uow.Subscriptions.FindAllAsync(s => s.UserId == userId
+                    && s.Status == Subscription.Statuses.Active && s.EndDate > DateTime.UtcNow);
+                var activeSubscription = subscriptions.OrderByDescending(s => s.CreatedAt).FirstOrDefault();
+                if (activeSubscription == null)
+                    return Result<ServiceDto>.Failure("No active subscription found. Please subscribe to a plan to add a service.", StatusCodes.Status403Forbidden);
+
+                var plan = await _uow.Plans.FindAsync(p => p.Id == activeSubscription.PlanId);
+                if (plan == null)
+                    return Result<ServiceDto>.Failure("Plan associated with the active subscription not found.", StatusCodes.Status404NotFound);
+
+                var currentServicesCount = await _uow.Services.CountAsync(s => s.UserId == userId && !s.IsDeleted);
+                if (currentServicesCount >= plan.MaxServices)
+                    return Result<ServiceDto>.Failure($"Service limit reached for your current plan ({plan.Name}). Please upgrade your plan to add more services.", StatusCodes.Status403Forbidden);
+
+                service = new Service
+                {
+                    Id = input.NewServiceId,                 // المفتاح الأساسي، مولّد من /start
+                    UserId = userId,
+                    ProviderType = Service.ProviderTypes.OAuth,
+                    FromEmail = input.FromEmail,
+                    FromName = input.FromName ?? input.FromEmail.Split('@')[0],
+                    IsActive = true,
+                    IsDeleted = false,
+                    ServiceOauth = new ServiceOauth
+                    {
+                        OauthProvider = input.Provider,
+                        AccessToken = _encryptionHelper.Encrypt(input.AccessToken),
+                        RefreshToken = _encryptionHelper.Encrypt(input.RefreshToken),
+                        TokenExpiry = input.TokenExpiry ?? DateTime.UtcNow
+                    }
+                };
+
+                await _uow.Services.AddAsync(service);
+                await _uow.CompleteAsync();
+                return (Result<ServiceDto>?)null;
+            });
+
+            if (error != null) return error;
+
+            return Result<ServiceDto>.Success(
+                new ServiceDto
+                {
+                    Id = service.Id,
+                    UserId = service.UserId.ToString(),
+                    ProviderType = service.ProviderType,
+                    FromEmail = service.FromEmail,
+                    FromName = service.FromName,
+                    IsActive = service.IsActive,
+                    IsLocked = service.IsLocked,
+                    ServiceOauth = service.ServiceOauth != null ? new ServiceOauthDto
+                    {
+                        OauthProvider = service.ServiceOauth.OauthProvider,
+                        TokenExpiry = service.ServiceOauth.TokenExpiry,
+                        IsOAuthConnected = !string.IsNullOrEmpty(service.ServiceOauth.AccessToken) &&
+                                           !string.IsNullOrEmpty(service.ServiceOauth.RefreshToken)
+                    } : null
+                });
         }
 
         public async Task<bool> DeleteServiceAsync(string serviceId)

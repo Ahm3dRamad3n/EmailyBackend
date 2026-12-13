@@ -38,7 +38,7 @@ builder.Services.AddCors(options =>
     // First policy: Allow specific origins (for frontend)
     options.AddPolicy("AllowFrontend", policy =>
     {
-        policy.WithOrigins("https://emaily-plus.vercel.app")
+        policy.WithOrigins(builder.Configuration["ClientUrl"]!)
               .AllowAnyHeader()
               .AllowAnyMethod()
               .AllowCredentials();
@@ -51,15 +51,6 @@ builder.Services.AddCors(options =>
               .AllowAnyHeader()
               .AllowAnyMethod();
         // ملاحظة: لا يمكن استخدام AllowCredentials() مع AllowAnyOrigin() لدواعي أمنية
-    });
-
-    // Third policy: Allow localhost origin in Development
-    options.AddPolicy("AllowFrontendInDevelopment", policy =>
-    {
-        policy.WithOrigins("http://127.0.0.1:5500")
-              .AllowAnyHeader()
-              .AllowAnyMethod()
-              .AllowCredentials();
     });
 });
 
@@ -163,18 +154,6 @@ builder.Services.AddAuthentication(options =>
     };
     options.Events = new JwtBearerEvents
     {
-        OnMessageReceived = context =>
-        {
-            var accessToken = context.Request.Query["access_token"];
-
-            // لو المسار هو الخاص بالـ OAuth وفيه توكن في الرابط، استخدمه
-            if (!string.IsNullOrEmpty(accessToken) &&
-                context.HttpContext.Request.Path.StartsWithSegments("/api/oauth")) // عدل المسار حسب الـ API بتاعك
-            {
-                context.Token = accessToken;
-            }
-            return Task.CompletedTask;
-        },
         OnTokenValidated = context =>
         {
             if (context.SecurityToken is JwtSecurityToken accessToken)
@@ -229,6 +208,7 @@ builder.Services.AddAuthentication(options =>
 
     // 1. إضافة صلاحية إرسال الإيميلات فقط عبر Microsoft Graph API
     options.Scope.Add("Mail.Send");
+    options.Scope.Add("User.Read");
 
     // 2. طلب صلاحية الحصول على Refresh Token
     options.Scope.Add("offline_access");
@@ -322,16 +302,16 @@ app.UseHangfireDashboard("/hangfire", new DashboardOptions
 });
 RecurringJob.AddOrUpdate<SubscriptionMonitorHelper>("subscription-monitor", x => x.ExecuteAsync(), "0 6 * * *"); // Every day at 6 AM UTC
 
+app.UseCors("AllowFrontend");
+
 if (isDevelopment)
 {
-    app.UseCors("AllowFrontendInDevelopment");
     app.UseSwagger();
     app.UseSwaggerUI();
 }
 else
 {
     app.UseHsts();
-    app.UseCors("AllowFrontend");
 }
 
 app.Use(async (context, next) =>

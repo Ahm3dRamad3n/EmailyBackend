@@ -114,13 +114,7 @@ namespace Emaily.BLL.Services
 
             _uow.Users.Update(user);
 
-            // إبطال كل الـ Refresh Tokens الفعالة لكي يتم تسجيل خروج المستخدم من جميع الأجهزة كإجراء أمني
-            var userTokens = await _uow.RefreshTokens.FindAllAsync(t => t.UserId == userId && !t.IsRevoked);
-            foreach (var token in userTokens)
-            {
-                token.IsRevoked = true;
-                _uow.RefreshTokens.Update(token);
-            }
+            await _authService.RevokeAllForUserAsync(userId); // Revoke all refresh tokens for the user
 
             await _uow.CompleteAsync();
             return Result<bool>.Success(true);
