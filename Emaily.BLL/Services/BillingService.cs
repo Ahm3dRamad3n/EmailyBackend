@@ -344,7 +344,7 @@ namespace Emaily.BLL.Services
                 Amount = i.Amount,
                 Status = i.Status,
                 InvoiceDate = i.InvoiceDate,
-                InvoicePdfUrl = i.InvoicePdfUrl
+                InvoicePdfUrl = _am.GetReadUrl(i.InvoicePdfUrl)   // رابط مؤقت، الرابط الدائم بيفضل في قاعدة البيانات
             }).OrderByDescending(i => i.InvoiceDate));
         }
     }

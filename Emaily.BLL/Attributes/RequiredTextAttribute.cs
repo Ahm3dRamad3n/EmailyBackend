@@ -28,9 +28,6 @@ namespace Emaily.BLL.Attributes
                 }
             }
 
-            if (stringValue.Contains('\r') || stringValue.Contains('\n'))
-                return new ValidationResult("The value cannot contain line breaks.");
-
             return ValidationResult.Success;
         }
     }

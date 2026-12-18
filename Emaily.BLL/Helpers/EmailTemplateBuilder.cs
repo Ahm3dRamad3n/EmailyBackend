@@ -744,7 +744,7 @@ namespace Emaily.BLL.Helpers
         <span style="color: #94a3b8"> SECURITY PROTOCOL: </span>
         <br />
         <strong style="color: #34d399; font-size: 14px">
-          TOKEN EXPIRES IN 15 MINUTES
+          TOKEN EXPIRES IN 5 MINUTES
         </strong>
       </div>
 
@@ -848,7 +848,7 @@ namespace Emaily.BLL.Helpers
         <strong
           style="color: {AuroraPurple}; font-size: 14px; letter-spacing: 1px;"
         >
-          VALID FOR 24 HOURS ONLY
+          VALID FOR 5 MINUTES ONLY
         </strong>
       </div>
 

@@ -11,5 +11,9 @@ namespace Emaily.DAL.Interfaces
         Task<bool> IsOwnerAsync(Guid userId, Guid submissionId);
 
         Task<Dictionary<string, int>> GetSubmissionCountsByTemplateAsync(Guid userId);
+
+        Task<bool> TryTransitionAsync(Guid submissionId, string fromStatus, string toStatus);
+
+        Task<bool> TryFailAsync(Guid submissionId, string fromStatus, string errorMessage);
     }
 }

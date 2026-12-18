@@ -116,11 +116,12 @@ namespace Emaily.BLL.Services
 
         public async Task<Result<TemplateDetailsDto>> UpdateTemplateAsync(Guid projectOwner, string templateId, UpdateTemplateDto dto)
         {
-            if (dto.EnableAppCheck == true && string.IsNullOrWhiteSpace(dto.Issuer) && string.IsNullOrWhiteSpace(dto.AppCheckSecret))
-                return Result<TemplateDetailsDto>.Failure("App Check needs an Issuer (RS256/Firebase) or a secret (HS256).", StatusCodes.Status400BadRequest);
-
             var template = await _uow.Templates.FindAsync(t => t.Id == templateId && !t.IsDeleted);
             if (template == null) return Result<TemplateDetailsDto>.Failure("Template not found.", StatusCodes.Status404NotFound);
+
+            bool hasStoredAppCheck = !string.IsNullOrWhiteSpace(template.AppCheckSecret) || !string.IsNullOrWhiteSpace(template.Issuer);
+            if (dto.EnableAppCheck == true && string.IsNullOrWhiteSpace(dto.Issuer) && string.IsNullOrWhiteSpace(dto.AppCheckSecret) && !hasStoredAppCheck)
+                return Result<TemplateDetailsDto>.Failure("App Check needs an Issuer (RS256/Firebase) or a secret (HS256).", StatusCodes.Status400BadRequest);
 
             if (template.IsLocked)
                 return Result<TemplateDetailsDto>.Failure("This template is locked due to plan limits. Please upgrade your plan to unlock it.", StatusCodes.Status403Forbidden);
@@ -145,16 +146,24 @@ namespace Emaily.BLL.Services
             if (!HtmlSecurityValidator.IsHtmlSafeIgnoreExpressions(dto.ContentHtml))
                 return Result<TemplateDetailsDto>.Failure("The HTML content contains unsafe elements or attributes.", StatusCodes.Status403Forbidden);
 
+            if (!dto.EnableRecaptchaV2)
+                template.RecaptchaSecretKey = null;
+            else if (!string.IsNullOrWhiteSpace(dto.RecaptchaSecretKey))
+                template.RecaptchaSecretKey = dto.RecaptchaSecretKey;
+
+            if (!dto.EnableAppCheck)
+                template.AppCheckSecret = null;
+            else if (!string.IsNullOrWhiteSpace(dto.AppCheckSecret))
+                template.AppCheckSecret = dto.AppCheckSecret;
+
             template.ServiceId = dto.ServiceId;
             template.Name = dto.Name;
             template.Subject = dto.Subject;
             template.ContentHtml = dto.ContentHtml;
             template.DoSaveInHistory = dto.DoSaveInHistory;
             template.EnableRecaptchaV2 = dto.EnableRecaptchaV2;
-            template.RecaptchaSecretKey = dto.EnableRecaptchaV2 == true ? dto.RecaptchaSecretKey : null;
             template.EnableAppCheck = dto.EnableAppCheck;
-            template.Issuer = dto.EnableAppCheck == true ? dto.Issuer : null; 
-            template.AppCheckSecret = dto.EnableAppCheck == true ? dto.AppCheckSecret : null;
+            template.Issuer = !dto.EnableAppCheck ? null : string.IsNullOrWhiteSpace(dto.Issuer) ? (string.IsNullOrWhiteSpace(dto.AppCheckSecret) ? template.Issuer : null) : dto.Issuer.Trim();
             template.ToEmail = dto.ToEmail;
             template.ToName = dto.ToName;
             template.ReplyTo = dto.ReplyTo;
@@ -224,7 +233,7 @@ namespace Emaily.BLL.Services
             {
                 Id = attachment.Id.ToString(),
                 FileName = attachment.FileName,
-                FileUrl = attachment.FileUrl,
+                FileUrl = _am.GetReadUrl(attachment.FileUrl),   // رابط مؤقت، الرابط الدائم بيفضل في قاعدة البيانات
                 FileSizeInBytes = attachment.FileSizeInBytes
             });
         }
@@ -303,7 +312,7 @@ namespace Emaily.BLL.Services
             });
         }
 
-        private static TemplateDetailsDto MapToDetailsDto(Template t)
+        private TemplateDetailsDto MapToDetailsDto(Template t)
         {
             return new TemplateDetailsDto
             {
@@ -315,10 +324,10 @@ namespace Emaily.BLL.Services
                 ContentHtml = t.ContentHtml,
                 DoSaveInHistory = t.DoSaveInHistory,
                 EnableRecaptchaV2 = t.EnableRecaptchaV2,
-                RecaptchaSecretKey = t.RecaptchaSecretKey,
                 EnableAppCheck = t.EnableAppCheck,
                 Issuer = t.Issuer,
-                AppCheckSecret = t.AppCheckSecret,
+                HasRecaptchaSecret = !string.IsNullOrEmpty(t.RecaptchaSecretKey),
+                HasAppCheckSecret = !string.IsNullOrEmpty(t.AppCheckSecret),
                 ToEmail = t.ToEmail,
                 ToName = t.ToName,
                 ReplyTo = t.ReplyTo,
@@ -332,7 +341,7 @@ namespace Emaily.BLL.Services
                 {
                     Id = a.Id.ToString(),
                     FileName = a.FileName,
-                    FileUrl = a.FileUrl,
+                    FileUrl = _am.GetReadUrl(a.FileUrl),   // رابط مؤقت، الرابط الدائم بيفضل في قاعدة البيانات
                     FileSizeInBytes = a.FileSizeInBytes
                 }).ToList() ?? []
             };

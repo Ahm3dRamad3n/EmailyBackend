@@ -13,6 +13,9 @@ namespace Emaily.BLL.Helpers.Interfaces
     {
         string? Add(IFormFile file, AttachmentSource attachmentSource);
         bool Delete(string fileUrl, AttachmentSource attachmentSource);
+
+        /// <summary>رابط قراءة مؤقت (SAS) للملف، افتراضيًا 10 دقائق - الحاوية نفسها خاصة</summary>
+        string GetReadUrl(string fileUrl, TimeSpan? lifetime = null);
         IFormFile? ConvertToIFormFile(string fileUrl);
         Task<FileDto?> ConvertToFileDtoAsync(IFormFile? file);
         IFormFile? ConvertToIFormFile(FileDto? fileDto);

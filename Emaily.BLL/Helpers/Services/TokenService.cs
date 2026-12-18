@@ -83,7 +83,7 @@ namespace Emaily.BLL.Helpers.Services
                 issuer: _issuer,
                 audience: _audience,
                 claims: claims,
-                expires: DateTime.UtcNow.AddMinutes(15), // صالح لمدة 15 دقيقة فقط
+                expires: DateTime.UtcNow.AddMinutes(5), // صالح لمدة 5 دقائق فقط
                 signingCredentials: creds
             );
 
@@ -148,7 +148,7 @@ namespace Emaily.BLL.Helpers.Services
                 issuer: _issuer,
                 audience: _audience,
                 claims: claims,
-                expires: DateTime.UtcNow.AddHours(24),
+                expires: DateTime.UtcNow.AddMinutes(5),
                 signingCredentials: creds
             );
 
@@ -192,7 +192,7 @@ namespace Emaily.BLL.Helpers.Services
             }
             catch (Exception)
             {
-                _logger.LogDebug(new DTOs.Log(Guid.Empty, $"Invalid or expired email verification token: {token}"));
+                _logger.LogDebug(new DTOs.Log(Guid.Empty, $"Invalid or expired email verification token."));
                 return null;
             }
         }

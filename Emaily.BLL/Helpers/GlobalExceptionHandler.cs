@@ -35,7 +35,7 @@ namespace Emaily.BLL.Helpers
                 userId,
                 "Unhandled Exception Occurred: " + exception.Message[..Math.Min(exception.Message.Length, 400)],
                 null, // ProjectId غير معروف هنا
-                exception.ToString()
+                string.Join('\n', exception.ToString().Split('\n').Take(3)) // stack trace 
             );
 
             _loggerService.LogCritical(logDto, callerName: "GlobalExceptionHandler", filePath: "GlobalExceptionHandler.cs");

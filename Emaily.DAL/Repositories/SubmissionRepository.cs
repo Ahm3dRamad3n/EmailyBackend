@@ -27,5 +27,24 @@ namespace Emaily.DAL.Repositories
                 .Select(g => new { TemplateId = g.Key, Count = g.Count() })
                 .ToDictionaryAsync(x => x.TemplateId, x => x.Count);
         }
+
+        public async Task<bool> TryTransitionAsync(Guid submissionId, string fromStatus, string toStatus)
+        {
+            var rows = await _context.Submissions
+                .Where(s => s.Id == submissionId && s.Status == fromStatus)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, toStatus));
+
+            return rows == 1;
+        }
+
+        public async Task<bool> TryFailAsync(Guid submissionId, string fromStatus, string errorMessage)
+        {
+            var rows = await _context.Submissions
+                .Where(s => s.Id == submissionId && s.Status == fromStatus)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, Submission.Statuses.Failed)
+                                          .SetProperty(x => x.ErrorMessage, errorMessage));
+
+            return rows == 1;
+        }
     }
 }

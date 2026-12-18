@@ -10,6 +10,7 @@ public partial class Submission
         public const string Sent = "Sent";
         public const string Failed = "Failed";
         public const string Pending = "Pending";
+        public const string Processing = "Processing";
         public const string Resent = "Resent";
         public const string Discarded = "Discarded";
         public const string QuotaExceeded = "QuotaExceeded";

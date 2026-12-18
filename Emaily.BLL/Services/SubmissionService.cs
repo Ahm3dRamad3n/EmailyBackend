@@ -263,123 +263,154 @@ namespace Emaily.BLL.Services
 
         public async Task ProcessInBackgroundAsync(Guid submissionId, Guid userId, string status, string? recipientName, string recipientEmail, Dictionary<string, string> variables)
         {
-            int rowsAffected = await _uow.UserRepository.DecreaseQuotaAsync(userId);
+            var claimed = await _uow.SubmissionRepository.TryTransitionAsync(
+                submissionId, Submission.Statuses.Pending, Submission.Statuses.Processing);
 
-            var user = await _uow.Users.FindAsync(u => u.Id == userId);
-            var submission = await _uow.Submissions.FindAsync(s => s.Id == submissionId);
-
-            if (user == null || submission == null)
+            if (!claimed)
             {
-                _logger.LogError(new Log(userId, $"User or Submission not found (SubmissionId: {submissionId}).", null, null));
+                _logger.LogWarning(new Log(userId, $"Submission {submissionId} is not Pending (already claimed or finished). Skipping duplicate execution.", null, null));
                 return;
             }
 
-            if (rowsAffected == 0)
+            Guid activeSubmissionId = submissionId;
+
+            try
             {
-                await ProcessQuotaExceededAsync(submission, user.Id);
-                return;
-            }
+                int rowsAffected = await _uow.UserRepository.DecreaseQuotaAsync(userId);
 
-            var template = await _uow.Templates.FindAsync(t => t.Id == submission.TemplateId, includes: t => t.Include(t => t.TemplateAttachments));
-            if (template == null)
-            {
-                _logger.LogError(new Log(userId, $"Template not found.", submission.ProjectId, null));
-                await RefundQuotaAtomicallyAsync(userId);
-                return;
-            }
+                var user = await _uow.Users.FindAsync(u => u.Id == userId && !u.IsDeleted);
+                var submission = await _uow.Submissions.FindAsync(s => s.Id == submissionId);
 
-            var payloadJson = JsonSerializer.Serialize(variables);
-            bool isAutoReplyEnabled = false;
-            bool sendSuccess = false;
-
-            // 💡 إضافة فكرتك: تتبع القوالب التي تم استخدامها لمنع التكرار الدائري
-            var visitedTemplateIds = new HashSet<string>
-            {
-                template.Id.ToString() // أضف القالب الأول
-            };
-
-            do
-            {
-                isAutoReplyEnabled = template.EnableAutoReply;
-                var result = GetFinalEmailContent(template.Subject, template.ContentHtml, recipientName, recipientEmail, template.ReplyTo, variables);
-
-                if (!result.IsSuccess)
+                if (user == null || submission == null)
                 {
-                    await HandleSubmissionFailureAsync(submission, result.ErrorMessage, userId);
-                    break;
+                    _logger.LogError(new Log(userId, $"User or Submission not found (SubmissionId: {submissionId}).", null, null));
+                    if (rowsAffected > 0) await RefundQuotaAtomicallyAsync(userId);
+                    await MarkSubmissionFailedAsync(submissionId, "User or submission not found.");
+                    return;
                 }
 
-                List<string> cc = string.IsNullOrEmpty(template.Cc) ? [] : [.. template.Cc.Split(',').Select(c => c.Trim())];
-                List<string> bcc = string.IsNullOrEmpty(template.Bcc) ? [] : [.. template.Bcc.Split(',').Select(b => b.Trim())];
-
-                sendSuccess = await ProcessSendEmailAsync(submission, user, template.ServiceId, template.TemplateAttachments, status, result.Data.finalRecipientName, result.Data.finalSubject, result.Data.finalRecipientEmail, result.Data.finalHtmlBody, result.Data.finalReplyTo, cc, bcc);
-
-                if (isAutoReplyEnabled && sendSuccess && !string.IsNullOrEmpty(template.AutoReplyTemplateId))
+                if (rowsAffected == 0)
                 {
-                    var autoReplyId = template.AutoReplyTemplateId;
+                    await ProcessQuotaExceededAsync(submission, user.Id);
+                    return;
+                }
 
-                    // 💡 تطبيق فكرتك: فحص ما إذا كان القالب قد تم استخدامه مسبقاً في هذه الدورة
-                    if (visitedTemplateIds.Contains(autoReplyId))
+                var template = await _uow.Templates.FindAsync(t => t.Id == submission.TemplateId && !t.IsDeleted, includes: t => t.Include(t => t.TemplateAttachments));
+                if (template == null)
+                {
+                    _logger.LogError(new Log(userId, $"Template not found or deleted.", submission.ProjectId, null));
+                    await RefundQuotaAtomicallyAsync(userId);
+                    await MarkSubmissionFailedAsync(submissionId, "Template not found or deleted.");
+                    return;
+                }
+
+                var payloadJson = JsonSerializer.Serialize(variables);
+                bool isAutoReplyEnabled = false;
+                bool sendSuccess = false;
+
+                var visitedTemplateIds = new HashSet<string>
+                {
+                    template.Id.ToString() 
+                };
+
+                do
+                {
+                    isAutoReplyEnabled = template.EnableAutoReply;
+                    var result = GetFinalEmailContent(template.Subject, template.ContentHtml, recipientName, recipientEmail, template.ReplyTo, variables);
+
+                    if (!result.IsSuccess)
                     {
-                        _logger.LogWarning(new Log(userId, $"Circular auto-reply dependency detected! Template {autoReplyId} was already executed in this chain. Breaking loop to prevent infinite execution.", submission.ProjectId, null));
+                        await HandleSubmissionFailureAsync(submission, result.ErrorMessage, userId);
+                        break;
+                    }
 
-                        submission.Status = Submission.Statuses.Failed;
-                        submission.ErrorMessage = "Auto-reply loop detected. The same template was triggered multiple times in a single submission chain.";
-                        _uow.Submissions.Update(submission);
+                    List<string> cc = string.IsNullOrEmpty(template.Cc) ? [] : [.. template.Cc.Split(',').Select(c => c.Trim())];
+                    List<string> bcc = string.IsNullOrEmpty(template.Bcc) ? [] : [.. template.Bcc.Split(',').Select(b => b.Trim())];
+
+                    sendSuccess = await ProcessSendEmailAsync(submission, user, template.ServiceId, template.TemplateAttachments, status, result.Data.finalRecipientName, result.Data.finalSubject, result.Data.finalRecipientEmail, result.Data.finalHtmlBody, result.Data.finalReplyTo, cc, bcc);
+
+                    if (isAutoReplyEnabled && sendSuccess && !string.IsNullOrEmpty(template.AutoReplyTemplateId))
+                    {
+                        var autoReplyId = template.AutoReplyTemplateId;
+
+                        if (visitedTemplateIds.Contains(autoReplyId))
+                        {
+                            _logger.LogWarning(new Log(userId, $"Circular auto-reply dependency detected! Template {autoReplyId} was already executed in this chain. Breaking loop to prevent infinite execution.", submission.ProjectId, null));
+
+                            submission.Status = Submission.Statuses.Failed;
+                            submission.ErrorMessage = "Auto-reply loop detected. The same template was triggered multiple times in a single submission chain.";
+                            _uow.Submissions.Update(submission);
+                            await _uow.CompleteAsync();
+
+                            break; 
+                        }
+
+                        visitedTemplateIds.Add(autoReplyId);
+
+                        var nextTemplate = await _uow.Templates.FindAsync(t => t.Id == autoReplyId && t.ProjectId == submission.ProjectId && t.IsActive && !t.IsDeleted, includes: t => t.Include(t => t.TemplateAttachments));
+
+                        if (nextTemplate == null || nextTemplate.IsLocked)
+                        {
+                            _logger.LogError(new Log(userId, $"Auto-reply template invalid or locked.", submission.ProjectId, null));
+                            break;
+                        }
+
+                        submission = new Submission
+                        {
+                            Id = Guid.NewGuid(),
+                            ProjectId = nextTemplate.ProjectId,
+                            TemplateId = nextTemplate.Id,
+                            RecipientEmail = nextTemplate.ToEmail,
+                            RecipientName = nextTemplate.ToName,
+                            Subject = nextTemplate.Subject,
+                            PayloadJson = nextTemplate.DoSaveInHistory ? payloadJson : string.Empty,
+                            RawHtmlBody = nextTemplate.DoSaveInHistory ? nextTemplate.ContentHtml : string.Empty,
+                            ReceivedAt = DateTime.UtcNow,
+                            IsPrivateData = !nextTemplate.DoSaveInHistory,
+                            Status = Submission.Statuses.Pending
+                        };
+
+                        await _uow.Submissions.AddAsync(submission);
                         await _uow.CompleteAsync();
+                        activeSubmissionId = submission.Id;
 
-                        break; // الخروج من الحلقة فوراً
+                        recipientEmail = submission.RecipientEmail;
+                        recipientName = submission.RecipientName;
+
+                        int innerRowsAffected = await _uow.UserRepository.DecreaseQuotaAsync(userId);
+
+                        if (innerRowsAffected == 0)
+                        {
+                            await ProcessQuotaExceededAsync(submission, userId);
+                            break;
+                        }
+
+                        template = nextTemplate;
+                        status = Submission.Statuses.Sent;
                     }
-
-                    // إضافة القالب الجديد للسجل
-                    visitedTemplateIds.Add(autoReplyId);
-
-                    var nextTemplate = await _uow.Templates.FindAsync(t => t.Id == autoReplyId && t.ProjectId == submission.ProjectId && t.IsActive && !t.IsDeleted, includes: t => t.Include(t => t.TemplateAttachments));
-
-                    if (nextTemplate == null || nextTemplate.IsLocked)
+                    else
                     {
-                        _logger.LogError(new Log(userId, $"Auto-reply template invalid or locked.", submission.ProjectId, null));
                         break;
                     }
 
-                    submission = new Submission
-                    {
-                        Id = Guid.NewGuid(),
-                        ProjectId = nextTemplate.ProjectId,
-                        TemplateId = nextTemplate.Id,
-                        RecipientEmail = nextTemplate.ToEmail,
-                        RecipientName = nextTemplate.ToName,
-                        Subject = nextTemplate.Subject,
-                        PayloadJson = nextTemplate.DoSaveInHistory ? payloadJson : string.Empty,
-                        RawHtmlBody = nextTemplate.DoSaveInHistory ? nextTemplate.ContentHtml : string.Empty,
-                        ReceivedAt = DateTime.UtcNow,
-                        IsPrivateData = !nextTemplate.DoSaveInHistory,
-                        Status = Submission.Statuses.Pending
-                    };
+                } while (isAutoReplyEnabled && sendSuccess);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogCritical(new Log(userId, $"Unhandled error in the submission job: {ex.Message}", null, string.Join('\n', ex.ToString().Split('\n').Take(3))));
+                await MarkSubmissionFailedAsync(activeSubmissionId, $"Unhandled error: {ex.Message}");
+                throw; // Hangfire بيسجّل الفشل، وإعادة المحاولة مش هتلاقي الحالة Pending فمش هتبعت مرتين
+            }
+        }
 
-                    await _uow.Submissions.AddAsync(submission);
-                    await _uow.CompleteAsync();
+        private async Task MarkSubmissionFailedAsync(Guid submissionId, string errorMessage)
+        {
+            var marked =
+                await _uow.SubmissionRepository.TryFailAsync(submissionId, Submission.Statuses.Processing, errorMessage) ||
+                await _uow.SubmissionRepository.TryFailAsync(submissionId, Submission.Statuses.Pending, errorMessage);
 
-                    recipientEmail = submission.RecipientEmail;
-                    recipientName = submission.RecipientName;
-
-                    int innerRowsAffected = await _uow.UserRepository.DecreaseQuotaAsync(userId);
-
-                    if (innerRowsAffected == 0)
-                    {
-                        await ProcessQuotaExceededAsync(submission, userId);
-                        break;
-                    }
-
-                    template = nextTemplate;
-                    status = Submission.Statuses.Sent;
-                }
-                else
-                {
-                    break;
-                }
-
-            } while (isAutoReplyEnabled && sendSuccess);
+            if (!marked)
+                _logger.LogWarning(new Log(Guid.Empty, $"Submission {submissionId} is already in a final state; nothing to mark as Failed.", null, null));
         }
 
         private async Task<bool> ProcessSendEmailAsync(Submission submission, User user, string? serviceId, ICollection<TemplateAttachment> templateAttachments, string status, string? finalRecipientName, string finalSubject, string recipientEmail, string finalHtmlBody, string? replyTo, List<string> cc, List<string> bcc)
@@ -454,6 +485,10 @@ namespace Emaily.BLL.Services
             if (subscription == null || plan == null)
             {
                 _logger.LogError(new Log(userId, "No active subscription/plan found."));
+                submission.Status = Submission.Statuses.Failed;
+                submission.ErrorMessage = "No active subscription or plan found while processing the submission.";
+                _uow.Submissions.Update(submission);
+                await _uow.CompleteAsync();
                 return;
             }
 
@@ -619,20 +654,6 @@ namespace Emaily.BLL.Services
             string? finalRecipientName = recipientName;
             string finalRecipientEmail = recipientEmail;
             string? finalReplyTo = replyTo;
-
-            if (variables != null && variables.Count > 0)
-            {
-                foreach (var variable in variables)
-                {
-                    string placeholder = "{{" + variable.Key + "}}";
-
-                    finalRecipientEmail = finalRecipientEmail.Replace(placeholder, variable.Value);
-                    finalRecipientName = finalRecipientName?.Replace(placeholder, variable.Value);
-                    finalReplyTo = finalReplyTo?.Replace(placeholder, variable.Value);
-                    finalSubject = finalSubject.Replace(placeholder, variable.Value);
-                    finalHtmlBody = finalHtmlBody.Replace(placeholder, variable.Value);
-                }
-            }
 
             static string? Fill(string? template, Dictionary<string, string> vars, Func<string, string> encode)
                 => template == null ? null : Placeholder.Replace(template, m =>
@@ -1005,16 +1026,20 @@ namespace Emaily.BLL.Services
             if (project.IsLocked)
                 return Result<SubmissionHistoryDto>.Failure("Cannot retry submission: The project is locked due to plan limits.", StatusCodes.Status403Forbidden);
 
-            var IsTemplateLocked = await _uow.Templates.SelectWhereAsync(selector: t => t.IsLocked, criteria: t => t.Id == submission.TemplateId);
-            if (IsTemplateLocked.FirstOrDefault() == true)
+            var templateStates = (await _uow.Templates.SelectWhereAsync(selector: t => t.IsLocked, criteria: t => t.Id == submission.TemplateId && !t.IsDeleted)).ToList();
+            if (templateStates.Count == 0)
+                return Result<SubmissionHistoryDto>.Failure("Cannot retry submission: The template was deleted.", StatusCodes.Status400BadRequest);
+            if (templateStates[0])
                 return Result<SubmissionHistoryDto>.Failure("Cannot retry submission: The template is locked due to plan limits.", StatusCodes.Status403Forbidden);
 
-            // التحقق من حالة الفشل بناءً على متطلبات الـ PDF
             if (submission.Status == Submission.Statuses.Sent || submission.Status == Submission.Statuses.Resent)
                 return Result<SubmissionHistoryDto>.Failure("Cannot retry a submission that has already been sent successfully.", StatusCodes.Status400BadRequest);
 
             if (submission.Status == Submission.Statuses.Pending)
                 return Result<SubmissionHistoryDto>.Failure("Cannot retry a submission that is still pending.", StatusCodes.Status400BadRequest);
+
+            if (submission.Status == Submission.Statuses.Processing)
+                return Result<SubmissionHistoryDto>.Failure("This submission is being processed right now. Try again in a moment.", StatusCodes.Status409Conflict);
 
             if (submission.IsPrivateData)
                 return Result<SubmissionHistoryDto>.Failure("Cannot retry: This action was not saved to the history based on the template's settings when the email was sent.", StatusCodes.Status400BadRequest);
@@ -1024,11 +1049,16 @@ namespace Emaily.BLL.Services
                 ? []
                 : JsonSerializer.Deserialize<Dictionary<string, string>>(submission.PayloadJson) ?? [];
 
-            submission.Status = Submission.Statuses.Pending; // تحديث الحالة إلى Pending قبل إعادة الإرسال
-            _uow.Submissions.Update(submission);
-            await _uow.CompleteAsync();
+            var requeued =
+                await _uow.SubmissionRepository.TryTransitionAsync(subGuid, Submission.Statuses.Failed, Submission.Statuses.Pending) ||
+                await _uow.SubmissionRepository.TryTransitionAsync(subGuid, Submission.Statuses.QuotaExceeded, Submission.Statuses.Pending);
+
+            if (!requeued)
+                return Result<SubmissionHistoryDto>.Failure("This submission cannot be retried right now (it is already sent or being processed).", StatusCodes.Status409Conflict);
 
             _backgroundJobClient.Enqueue(() => ProcessInBackgroundAsync(subGuid, userId, Submission.Statuses.Resent, submission.RecipientName, submission.RecipientEmail, variables));
+
+            submission.Status = Submission.Statuses.Pending;
 
             var submissionDto = new SubmissionHistoryDto
             {

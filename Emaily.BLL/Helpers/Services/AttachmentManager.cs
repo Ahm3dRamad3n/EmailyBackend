@@ -1,5 +1,6 @@
 ﻿using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
+using Azure.Storage.Sas;
 using Emaily.BLL.DTOs;
 using Emaily.BLL.Helpers.Interfaces;
 using FileSignatures;
@@ -43,7 +44,7 @@ namespace Emaily.BLL.Helpers.Services
             var blobServiceClient = new BlobServiceClient(_connectionString);
             var containerClient = blobServiceClient.GetBlobContainerClient(containerName);
 
-            // يتأكد من إنشاء الحاوية إن لم تكن موجودة، ويجعلها عامة للقراءة
+            // الحاوية خاصة: مفيش وصول مجهول للملفات، والقراءة بتتم بالـ connection string بس
             containerClient.CreateIfNotExists(PublicAccessType.None);
 
             var uniqueFileName = Guid.NewGuid().ToString() + Path.GetExtension(file.FileName);
@@ -76,6 +77,37 @@ namespace Emaily.BLL.Helpers.Services
             blobClient.DeleteIfExists();
             return true;
         }
+
+        // مدة صلاحية رابط القراءة المؤقت اللي بيتبعت للفرونت
+        private static readonly TimeSpan DefaultReadUrlLifetime = TimeSpan.FromMinutes(10);
+
+        public string GetReadUrl(string fileUrl, TimeSpan? lifetime = null)
+        {
+            if (string.IsNullOrWhiteSpace(fileUrl)) return fileUrl;
+
+            if (!Uri.TryCreate(fileUrl, UriKind.Absolute, out var uri))
+                return fileUrl;
+
+            try
+            {
+                var containerName = uri.Segments.Length > 1 ? uri.Segments[1].TrimEnd('/') : "";
+                var fileName = Path.GetFileName(uri.LocalPath);
+
+                var containerClient = new BlobServiceClient(_connectionString).GetBlobContainerClient(containerName);
+                var blobClient = containerClient.GetBlobClient(fileName);
+
+                return blobClient
+                    .GenerateSasUri(BlobSasPermissions.Read, DateTimeOffset.UtcNow.Add(lifetime ?? DefaultReadUrlLifetime))
+                    .ToString();
+            }
+            catch (Exception ex)
+            {
+                // لو الـ connection string مفيهوش مفتاح حساب (SAS فقط) التوليد بيفشل - منرجعش رابط مكسور للفرونت
+                _logger.LogError(new Log(Guid.Empty, $"Failed to create a read SAS URL: {ex.Message}"));
+                return string.Empty;
+            }
+        }
+
 
         public IFormFile? ConvertToIFormFile(string fileUrl)
         {
@@ -161,6 +193,10 @@ namespace Emaily.BLL.Helpers.Services
             [".txt"] = "text/plain"
         };
 
+        // إضافات نصية مالهاش توقيع ثنائي، فبتتفحص بمحتواها
+        private static readonly HashSet<string> SignaturelessTextExtensions =
+            new(StringComparer.OrdinalIgnoreCase) { ".txt" };
+
         public bool IsValidFileSignature(IFormFile? file)
         {
             if (file == null || file.Length == 0)
@@ -174,6 +210,10 @@ namespace Emaily.BLL.Helpers.Services
 
             using var stream = file.OpenReadStream();
 
+            // .txt مالوش magic bytes - بنتحقق إن المحتوى نص فعلي بدل التوقيع
+            if (SignaturelessTextExtensions.Contains(extension))
+                return LooksLikePlainText(stream);
+
             var detectedFormat = Inspector.DetermineFileFormat(stream);
 
             if (detectedFormat == null)
@@ -185,6 +225,36 @@ namespace Emaily.BLL.Helpers.Services
                 StringComparison.OrdinalIgnoreCase
             );
         }
+
+        private static bool LooksLikePlainText(Stream stream)
+        {
+            if (stream == null || !stream.CanRead)
+                return false;
+
+            Span<byte> buffer = stackalloc byte[8192];
+            int read = stream.Read(buffer);
+
+            if (read <= 0)
+                return false;
+
+            int start = 0;
+
+            // اسمح بـ UTF-8 BOM في أول الملف
+            if (read >= 3 && buffer[0] == 0xEF && buffer[1] == 0xBB && buffer[2] == 0xBF)
+                start = 3;
+
+            for (int i = start; i < read; i++)
+            {
+                byte b = buffer[i];
+
+                if (b == 0x00) return false; // NUL = باينري
+                if (b == 0x09 || b == 0x0A || b == 0x0D) continue;  // tab / CR / LF
+                if (b < 0x20 || b == 0x7F) return false; // أوامر تحكم
+            }
+
+            return true;
+        }
+
 
         static string GetContentType(string ext)
         {

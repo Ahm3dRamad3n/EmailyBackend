@@ -6,10 +6,10 @@
         public string ContentHtml { get; set; } = null!;
         public bool DoSaveInHistory { get; set; }
         public bool EnableRecaptchaV2 { get; set; }
-        public string? RecaptchaSecretKey { get; set; }
         public bool EnableAppCheck { get; set; }
         public string? Issuer { get; set; }
-        public string? AppCheckSecret { get; set; }
+        public bool HasRecaptchaSecret { get; set; }
+        public bool HasAppCheckSecret { get; set; }
         public string ToEmail { get; set; } = null!;
         public string? ToName { get; set; }
         public string? ReplyTo { get; set; }

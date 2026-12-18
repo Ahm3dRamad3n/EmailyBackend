@@ -37,8 +37,10 @@ namespace Emaily.BLL.Services
 
         public async Task<bool> SendVerificationEmailAsync(string email, string target)
         {
-            var user = await _uow.Users.FindAsync(u => u.Email == email && !u.IsDeleted);
-            if (user != null) return true; // حماية ضد Email Enumeration
+            if (target == "register") { 
+                var user = await _uow.Users.FindAsync(u => u.Email == email && !u.IsDeleted);
+                if (user != null) return true; // حماية ضد Email Enumeration
+            }
 
             var verificationToken = _tokenService.GenerateEmailVerificationToken(email);
             var urlEncodedToken = Uri.EscapeDataString(verificationToken);
