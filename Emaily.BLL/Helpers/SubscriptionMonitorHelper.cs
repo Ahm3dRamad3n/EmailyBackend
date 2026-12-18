@@ -19,7 +19,7 @@ namespace Emaily.BLL.Helpers
     {
         private readonly IServiceProvider _serviceProvider = serviceProvider;
         private readonly string _frontendUrl = configuration["ClientUrl"] ?? throw new InvalidOperationException("ClientUrl environment variable is not set.");
-        private string frontendBillingUrl => _frontendUrl + "/dashboard/billing";
+        private string frontendBillingUrl => _frontendUrl + "/src/billing";
         
         public async Task ExecuteAsync()
         {
